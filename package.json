@@ -9,6 +9,8 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@hyperframes/aws-lambda": "^0.6.69",
+    "@hyperframes/shader-transitions": "^0.6.69",
     "@remotion/cli": "^4.0.448",
     "@remotion/player": "^4.0.448",
     "@supabase/supabase-js": "^2.103.3",
@@ -29,5 +31,10 @@
     "eslint-config-next": "16.2.4",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "allowScripts": {
+    "esbuild@0.25.0": true,
+    "sharp@0.34.5": true,
+    "unrs-resolver@1.11.1": true
   }
 }
