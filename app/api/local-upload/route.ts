@@ -24,6 +24,16 @@ function safeSlug(title: string): string {
 }
 
 export async function POST(req: NextRequest) {
+  if (process.env.VERCEL) {
+    return NextResponse.json(
+      {
+        error:
+          'Cloud upload (Supabase) is temporarily unreachable in production. Local disk fallback is disabled on Vercel — download your .webm backup below so you do not lose your recording.',
+      },
+      { status: 503 }
+    );
+  }
+
   try {
     const form = await req.formData();
     const file = form.get('file') as File | null;

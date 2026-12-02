@@ -52,7 +52,18 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Local-first fallback when Supabase is paused or upload was local
+  // Never silently write to ephemeral filesystem in Vercel production
+  if (process.env.VERCEL) {
+    return NextResponse.json(
+      {
+        error:
+          'Supabase database is temporarily unreachable in production. Please download your .webm backup and retry once Supabase recovers.',
+      },
+      { status: 503 }
+    );
+  }
+
+  // Local-first fallback for localhost development when Supabase is paused/offline
   const localRow = createLocalVideo({
     title,
     video_url: passedPublicUrl || `/uploads/${fileName}`,
