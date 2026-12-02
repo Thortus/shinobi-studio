@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>ShinobiRise Auto-Zoom</title>
+    <style>
+      body {
+        width: 270px;
+        margin: 0;
+        padding: 16px;
+        background: #0b090c;
+        color: #f5f2f7;
+        font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      h1 { font-size: 14px; margin: 0 0 6px; }
+      p { font-size: 11px; color: #9e95a6; margin: 0 0 12px; line-height: 1.45; }
+      .pill {
+        background: #141016;
+        border: 1px solid rgba(255,255,255,0.1);
+        border-radius: 10px;
+        padding: 10px;
+        font-size: 11px;
+        margin-bottom: 10px;
+      }
+      .pill strong { color: #fff; }
+      #status { font-size: 11px; color: #10b981; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>ShinobiRise Auto-Zoom v2</h1>
+    <p>Syncs automatically when you press <strong>Start Recording</strong> in ShinobiRise Studio.</p>
+    <div class="pill">
+      <div><strong>Single Click:</strong> Smooth Zoom (2.0x)</div>
+      <div style="margin-top:4px;"><strong>Hold 2–3 sec:</strong> Ultra Zoom (4.5x) → returns to normal</div>
+      <div style="margin-top:4px;"><strong>PDFs in Chrome:</strong> Supported (enable <em>Allow access to file URLs</em> for local PDFs)</div>
+    </div>
+    <div id="status">Checking status…</div>
+    <script>
+      chrome.runtime.sendMessage({ type: 'GET_STATUS' }, (res) => {
+        const el = document.getElementById('status');
+        if (res?.isRecording) {
+          el.textContent = `● Recording active · ${res.count} auto-zooms captured`;
+        } else {
+          el.textContent = `✓ Ready · Last session: ${res?.count || 0} clicks`;
+        }
+      });
+    </script>
+  </body>
+</html>

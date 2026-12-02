@@ -1,11 +1,41 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { StudioShell } from '@/components/layout/StudioShell';
+import { AudioMeter } from '@/components/recorder/AudioMeter';
+import { SceneSwitcher, ObsScene } from '@/components/recorder/SceneSwitcher';
+import { createStudioMicChain, MicChainHandle, MicPreset } from '@/lib/audio/mic-chain';
+import {
+  BackgroundMode,
+  drawSegmentedWebcamFrame,
+  getWebcamSegmenter,
+} from '@/lib/video/webcam-segmentation';
+import { openFloatingTeleprompter } from '@/lib/video/pip-teleprompter';
+import { RecordingMarker } from '@/lib/types/edit';
 import { supabase } from '@/lib/supabase';
+import {
+  Circle,
+  Square,
+  ZoomIn,
+  Eye,
+  EyeOff,
+  Play,
+  Pause,
+  Sliders,
+  Sparkles,
+  CheckCircle2,
+  Copy,
+  Check,
+  Wand2,
+  Layers,
+  Mic,
+  FileText,
+  Bookmark,
+} from 'lucide-react';
 
 function createVTT(text: string): Blob {
-  const words = text.split(' ').filter(Boolean);
+  const words = text.split(/\s+/).filter(Boolean);
   let vtt = 'WEBVTT\n\n';
   let t = 0;
   for (let i = 0; i < words.length; i += 5) {
@@ -18,877 +48,1407 @@ function createVTT(text: string): Blob {
   return new Blob([vtt], { type: 'text/vtt' });
 }
 
+function pickBestMimeType(): string {
+  const candidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+    'video/mp4',
+  ];
+  for (const type of candidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)) {
+      return type;
+    }
+  }
+  return '';
+}
+
 export default function Recorder() {
-  const [isRecording, setIsRecording] = useState(false);
-  const [countdown, setCountdown] = useState<number | 'GO!' | null>(null);
-  const [mode, setMode] = useState<'screen' | 'camera' | 'combo'>('combo');
-  const [camPosition, setCamPosition] = useState<'bottom-right' | 'bottom-left' | 'top-right' | 'top-left'>('bottom-right');
-  const [camShape, setCamShape] = useState<'circle' | 'rect'>('circle');
-  const [logoPosition, setLogoPosition] = useState<'none' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'>('top-left');
-  const [logoSrc, setLogoSrc] = useState<string>('/Shinobiriselogo_black_nobg.png');
-  const [logoImg, setLogoImg] = useState<HTMLImageElement | null>(null);
-  
   const [title, setTitle] = useState('');
+  const [scene, setScene] = useState<ObsScene>('combo');
+  const sceneRef = useRef<ObsScene>('combo');
+  const [camPosition, setCamPosition] = useState<
+    'bottom-right' | 'bottom-left' | 'top-right' | 'top-left'
+  >('bottom-right');
+  const camPosRef = useRef(camPosition);
+  const [camCustomPos, setCamCustomPos] = useState<{ x: number; y: number } | null>(null);
+  const camCustomPosRef = useRef<{ x: number; y: number } | null>(null);
+  const isDraggingCamRef = useRef(false);
+  const [camShape, setCamShape] = useState<'circle' | 'rect'>('circle');
+  const camShapeRef = useRef(camShape);
+  const [bgMode, setBgMode] = useState<BackgroundMode>('none');
+  const bgModeRef = useRef<BackgroundMode>('none');
+  const [camZoom, setCamZoom] = useState(1.25);
+  const camZoomRef = useRef(1.25);
+  const [camOffsetY, setCamOffsetY] = useState(0);
+  const camOffsetYRef = useRef(0);
+  const [camSoftLight, setCamSoftLight] = useState(true);
+  const camSoftLightRef = useRef(true);
+  const [multiTrack, setMultiTrack] = useState(false);
+  const [highBitrate, setHighBitrate] = useState(true);
+
+  // Audio controls
+  const [micPreset, setMicPreset] = useState<MicPreset>('broadcast');
+  const [noiseGateDb, setNoiseGateDb] = useState(-62);
+  const [meter, setMeter] = useState({ db: -60, normalized: 0, clipping: false, gateOpen: false });
+
+  // Teleprompter
   const [script, setScript] = useState('');
-  const [generateSrt, setGenerateSrt] = useState(true);
-  const [enhanceMic, setEnhanceMic] = useState(true);
   const [integratePrompter, setIntegratePrompter] = useState(true);
-  const [uploading, setUploading] = useState(false);
-  const [shareLink, setShareLink] = useState('');
-  const [currentVideoId, setCurrentVideoId] = useState<string | null>(null);
-  const [currentVideoFilename, setCurrentVideoFilename] = useState<string | null>(null);
-  const [camExpanded, setCamExpanded] = useState(false);
-  const camExpandedRef = useRef(false);
-  const [camFullscreen, setCamFullscreen] = useState(false);
-  const camFullscreenRef = useRef(false);
-  const [thumbnailUploading, setThumbnailUploading] = useState(false);
-  const [localBlobUrl, setLocalBlobUrl] = useState<string | null>(null);
-
-  const toggleCamExpanded = () => {
-    camExpandedRef.current = !camExpandedRef.current;
-    setCamExpanded(camExpandedRef.current);
-  };
-
-  const toggleCamFullscreen = () => {
-    camFullscreenRef.current = !camFullscreenRef.current;
-    setCamFullscreen(camFullscreenRef.current);
-  };
-
-  // Native Teleprompter State
   const [showPrompter, setShowPrompter] = useState(false);
   const [prompterVisible, setPrompterVisible] = useState(true);
   const [prompterSpeed, setPrompterSpeed] = useState(0.8);
+  const [prompterFontSize, setPrompterFontSize] = useState(32);
   const [prompterPaused, setPrompterPaused] = useState(false);
   const prompterRef = useRef<HTMLDivElement>(null);
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const streamRef = useRef<MediaStream | null>(null);
-  const videoPreviewRef = useRef<HTMLVideoElement>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
+  // Recording state
+  const [isRecording, setIsRecording] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const isPausedRef = useRef(false);
+  const lastSpaceTapRef = useRef<number>(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [countdown, setCountdown] = useState<number | 'GO!' | null>(null);
+  const [markers, setMarkers] = useState<RecordingMarker[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadStage, setUploadStage] = useState('');
+  const [createdVideoId, setCreatedVideoId] = useState<string | null>(null);
+  const [shareLink, setShareLink] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [localBlobUrl, setLocalBlobUrl] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [extensionReady, setExtensionReady] = useState(false);
+  const pendingExtResolverRef = useRef<((events: RecordingMarker[]) => void) | null>(null);
 
+  // Refs for streams & recorders
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
-  const animationFrameRef = useRef<number | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micChainRef = useRef<MicChainHandle | null>(null);
+  const mainRecorderRef = useRef<MediaRecorder | null>(null);
+  const webcamRecorderRef = useRef<MediaRecorder | null>(null);
+  const mainChunksRef = useRef<Blob[]>([]);
+  const webcamChunksRef = useRef<Blob[]>([]);
+  const animFrameRef = useRef<number | null>(null);
+  const recordStartTimeRef = useRef<number>(0);
+  const markersRef = useRef<RecordingMarker[]>([]);
+  const segmenterRef = useRef<Awaited<ReturnType<typeof getWebcamSegmenter>>>(null);
+  const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Teleprompter Auto-Scroll Loop
   useEffect(() => {
-    let animationId: number;
-    let lastTime = performance.now();
-    
-    const scroll = (time: number) => {
-      const delta = time - lastTime;
-      lastTime = time;
-      
-      if (isRecording && showPrompter && !prompterPaused && prompterRef.current && prompterVisible) {
-        prompterRef.current.scrollTop += (prompterSpeed * delta * 0.03);
-      }
-      animationId = requestAnimationFrame(scroll);
-    };
-    
-    animationId = requestAnimationFrame(scroll);
-    return () => cancelAnimationFrame(animationId);
-  }, [isRecording, showPrompter, prompterPaused, prompterSpeed]);
+    sceneRef.current = scene;
+  }, [scene]);
+  useEffect(() => {
+    camPosRef.current = camPosition;
+  }, [camPosition]);
+  useEffect(() => {
+    camCustomPosRef.current = camCustomPos;
+  }, [camCustomPos]);
+  useEffect(() => {
+    camShapeRef.current = camShape;
+  }, [camShape]);
+  useEffect(() => {
+    camZoomRef.current = camZoom;
+  }, [camZoom]);
+  useEffect(() => {
+    camOffsetYRef.current = camOffsetY;
+  }, [camOffsetY]);
+  useEffect(() => {
+    camSoftLightRef.current = camSoftLight;
+  }, [camSoftLight]);
+  useEffect(() => {
+    bgModeRef.current = bgMode;
+    if (bgMode === 'blur' || bgMode === 'transparent') {
+      getWebcamSegmenter().then((seg) => {
+        segmenterRef.current = seg;
+      });
+    }
+  }, [bgMode]);
 
-  // Keyboard shortcuts during recording
+  useEffect(() => {
+    micChainRef.current?.setPreset(micPreset);
+  }, [micPreset]);
+
+  useEffect(() => {
+    micChainRef.current?.setNoiseGateDb(noiseGateDb);
+  }, [noiseGateDb]);
+
+  // Auto-detect & communicate with ShinobiRise Auto-Zoom Chrome Extension
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => {
+      if (e.source !== window || !e.data) return;
+      if (e.data.type === 'SHINOBI_EXTENSION_READY') {
+        setExtensionReady(true);
+      } else if (e.data.type === 'SHINOBI_RECORD_EVENTS') {
+        const evs = Array.isArray(e.data.events) ? (e.data.events as RecordingMarker[]) : [];
+        if (pendingExtResolverRef.current) {
+          pendingExtResolverRef.current(evs);
+          pendingExtResolverRef.current = null;
+        }
+      }
+    };
+    window.addEventListener('message', onMsg);
+    window.postMessage({ type: 'SHINOBI_EXTENSION_PING' }, '*');
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
+  // Initialize live mic monitor + camera preview on mount
+  useEffect(() => {
+    let active = true;
+    let meterInterval: number | null = null;
+
+    const initDevices = async () => {
+      try {
+        const mic = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: false,
+          },
+        });
+        if (!active) {
+          mic.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        micStreamRef.current = mic;
+        const chain = createStudioMicChain(mic, { preset: micPreset, noiseGateDb });
+        micChainRef.current = chain;
+
+        meterInterval = window.setInterval(() => {
+          if (micChainRef.current) {
+            setMeter(micChainRef.current.getMeterLevel());
+          }
+        }, 60);
+      } catch {
+        // User may not have granted mic yet
+      }
+
+      try {
+        const cam = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+        });
+        if (!active) {
+          cam.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        cameraStreamRef.current = cam;
+        const camEl = document.createElement('video');
+        camEl.srcObject = cam;
+        camEl.muted = true;
+        camEl.playsInline = true;
+        await camEl.play().catch(() => {});
+        cameraVideoRef.current = camEl;
+      } catch {
+        // Camera optional
+      }
+    };
+
+    initDevices();
+
+    // Scratch canvases for segmentation
+    scratchCanvasRef.current = document.createElement('canvas');
+    maskCanvasRef.current = document.createElement('canvas');
+
+    return () => {
+      active = false;
+      if (meterInterval) window.clearInterval(meterInterval);
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      micChainRef.current?.dispose();
+      screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
+      micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Live compositor loop (draws OBS scene preview & recording canvas)
+  useEffect(() => {
+    const draw = () => {
+      const canvas = previewCanvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const W = canvas.width;
+          const H = canvas.height;
+          ctx.fillStyle = '#0B090C';
+          ctx.fillRect(0, 0, W, H);
+
+          const screenVid = screenVideoRef.current;
+          const camVid = cameraVideoRef.current;
+          const hasScreen = screenVid && screenVid.readyState >= 2;
+          const hasCam = camVid && camVid.readyState >= 2;
+          const currentScene = sceneRef.current;
+
+          const framing = {
+            zoom: camZoomRef.current,
+            offsetY: camOffsetYRef.current,
+            softLight: camSoftLightRef.current,
+          };
+
+          if (currentScene === 'camera') {
+            if (hasCam) {
+              drawSegmentedWebcamFrame(
+                ctx,
+                camVid,
+                0,
+                0,
+                W,
+                H,
+                bgModeRef.current,
+                segmenterRef.current,
+                scratchCanvasRef.current!,
+                maskCanvasRef.current!,
+                true,
+                framing
+              );
+            }
+          } else if (currentScene === 'split') {
+            if (hasScreen) {
+              ctx.drawImage(screenVid, 0, 0, W * 0.65, H);
+            } else {
+              ctx.fillStyle = '#141016';
+              ctx.fillRect(0, 0, W * 0.65, H);
+            }
+            if (hasCam) {
+              drawSegmentedWebcamFrame(
+                ctx,
+                camVid,
+                W * 0.65,
+                0,
+                W * 0.35,
+                H,
+                bgModeRef.current,
+                segmenterRef.current,
+                scratchCanvasRef.current!,
+                maskCanvasRef.current!,
+                true,
+                framing
+              );
+            }
+          } else {
+            // 'screen' or 'combo'
+            if (hasScreen) {
+              ctx.drawImage(screenVid, 0, 0, W, H);
+            } else {
+              // Standby studio backdrop
+              const grad = ctx.createLinearGradient(0, 0, W, H);
+              grad.addColorStop(0, '#141016');
+              grad.addColorStop(1, '#1A0B12');
+              ctx.fillStyle = grad;
+              ctx.fillRect(0, 0, W, H);
+              ctx.fillStyle = 'rgba(255,255,255,0.28)';
+              ctx.font = '600 32px sans-serif';
+              ctx.textAlign = 'center';
+              ctx.fillText('Click "Start Recording" to select your screen or window', W / 2, H / 2);
+            }
+
+            // Draw webcam bubble in combo mode
+            if (currentScene === 'combo' && hasCam) {
+              const bubbleSize = Math.round(W * 0.19);
+              const bh = camShapeRef.current === 'circle' ? bubbleSize : Math.round(bubbleSize * 0.68);
+              const pad = 36;
+              let bx = W - bubbleSize - pad;
+              let by = H - bh - pad;
+              if (camCustomPosRef.current) {
+                bx = Math.max(0, Math.min(W - bubbleSize, Math.round(camCustomPosRef.current.x * W - bubbleSize / 2)));
+                by = Math.max(0, Math.min(H - bh, Math.round(camCustomPosRef.current.y * H - bh / 2)));
+              } else {
+                if (camPosRef.current === 'bottom-left') bx = pad;
+                if (camPosRef.current === 'top-left') {
+                  bx = pad;
+                  by = pad;
+                }
+                if (camPosRef.current === 'top-right') {
+                  bx = W - bubbleSize - pad;
+                  by = pad;
+                }
+              }
+
+              ctx.save();
+              if (bgModeRef.current !== 'transparent') {
+                ctx.beginPath();
+                if (camShapeRef.current === 'circle') {
+                  ctx.arc(bx + bubbleSize / 2, by + bh / 2, bubbleSize / 2, 0, Math.PI * 2);
+                } else {
+                  ctx.roundRect(bx, by, bubbleSize, bh, 22);
+                }
+                ctx.clip();
+              }
+              drawSegmentedWebcamFrame(
+                ctx,
+                camVid,
+                bx,
+                by,
+                bubbleSize,
+                bh,
+                bgModeRef.current,
+                segmenterRef.current,
+                scratchCanvasRef.current!,
+                maskCanvasRef.current!,
+                true,
+                framing
+              );
+              ctx.restore();
+
+              // Sleek studio border ring
+              if (bgModeRef.current !== 'transparent') {
+                ctx.save();
+                ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                if (camShapeRef.current === 'circle') {
+                  ctx.arc(bx + bubbleSize / 2, by + bh / 2, bubbleSize / 2 - 2, 0, Math.PI * 2);
+                } else {
+                  ctx.roundRect(bx + 2, by + 2, bubbleSize - 4, bh - 4, 22);
+                }
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+          }
+        }
+      }
+      animFrameRef.current = requestAnimationFrame(draw);
+    };
+
+    animFrameRef.current = requestAnimationFrame(draw);
+    return () => {
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    };
+  }, []);
+
+  // Elapsed timer during recording (pauses cleanly when recording is paused)
+  useEffect(() => {
+    if (!isRecording || isPaused) return;
+    const id = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isRecording, isPaused]);
+
+  // Teleprompter auto-scroll
+  useEffect(() => {
+    let raf: number;
+    let last = performance.now();
+    const step = (now: number) => {
+      const dt = now - last;
+      last = now;
+      if (isRecording && showPrompter && !prompterPaused && prompterVisible && prompterRef.current) {
+        prompterRef.current.scrollTop += prompterSpeed * dt * 0.03;
+      }
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [isRecording, showPrompter, prompterPaused, prompterVisible, prompterSpeed]);
+
+  const addZoomMarker = useCallback(() => {
+    if (!isRecording) return;
+    const timeSec = Math.max(0, (Date.now() - recordStartTimeRef.current) / 1000);
+    const marker: RecordingMarker = { timeSec: Number(timeSec.toFixed(2)), type: 'zoom', x: 50, y: 50 };
+    markersRef.current = [...markersRef.current, marker];
+    setMarkers(markersRef.current);
+  }, [isRecording]);
+
+  const togglePauseRecording = useCallback(() => {
+    const mainRec = mainRecorderRef.current;
+    if (!mainRec) return;
+    if (mainRec.state === 'recording') {
+      mainRec.pause();
+      if (webcamRecorderRef.current?.state === 'recording') webcamRecorderRef.current.pause();
+      isPausedRef.current = true;
+      setIsPaused(true);
+    } else if (mainRec.state === 'paused') {
+      mainRec.resume();
+      if (webcamRecorderRef.current?.state === 'paused') webcamRecorderRef.current.resume();
+      isPausedRef.current = false;
+      setIsPaused(false);
+    }
+  }, []);
+
+  // OBS Scene, Zoom Marker & Spacebar Pause / Double-Space Stop Hotkeys
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!isRecording) return;
-      const tag = (e.target as HTMLElement).tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.key === 'c' || e.key === 'C') toggleCamFullscreen();
-      if (e.key === 'e' || e.key === 'E') toggleCamExpanded();
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.code === 'Space' && isRecording) {
+        e.preventDefault();
+        const now = Date.now();
+        if (now - lastSpaceTapRef.current < 420) {
+          // Double-Space -> Stop & Save recording!
+          lastSpaceTapRef.current = 0;
+          stopRecording();
+        } else {
+          // Single-Space -> Pause / Resume recording!
+          lastSpaceTapRef.current = now;
+          togglePauseRecording();
+        }
+        return;
+      }
+
+      const k = e.key.toLowerCase();
+      if (k === '1') setScene('screen');
+      else if (k === '2') setScene('combo');
+      else if (k === '3') setScene('split');
+      else if (k === '4') setScene('camera');
+      else if (k === 'c') {
+        setScene((prev) => (prev === 'camera' ? 'combo' : 'camera'));
+      } else if (k === 's') {
+        setScene((prev) => (prev === 'screen' ? 'combo' : 'screen'));
+      } else if (k === 'b') {
+        setScene((prev) => (prev === 'split' ? 'combo' : 'split'));
+      } else if (k === 'z' && isRecording) {
+        addZoomMarker();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isRecording]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRecording, addZoomMarker, togglePauseRecording]);
 
-  useEffect(() => {
-    const img = new Image();
-    img.src = logoSrc;
-    img.onload = () => setLogoImg(img);
-  }, [logoSrc]);
-
-  useEffect(() => {
-    return () => {
-      stopStreams();
-      if (localBlobUrl) URL.revokeObjectURL(localBlobUrl); // M6
-    };
-  }, [localBlobUrl]);
-
-  const uploadThumbnail = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !currentVideoId || !currentVideoFilename) return;
-    
-    setThumbnailUploading(true);
-    const thumbFilename = currentVideoFilename.replace('.webm', `-thumb-${Date.now()}.jpg`);
-    
+  const uploadBlob = async (blob: Blob, ext: string, labelTitle: string) => {
+    // 1. Try Supabase signed upload first
     try {
-      const { error } = await supabase.storage.from('videos').upload(thumbFilename, file, { cacheControl: '3600', upsert: false });
-      if (error) throw error;
-      
-      const { data: pData } = supabase.storage.from('videos').getPublicUrl(thumbFilename);
-      const { error: dbError } = await supabase.from('videos').update({ thumbnail_url: pData.publicUrl }).eq('id', currentVideoId);
-      
-      if (dbError) throw dbError;
-      alert('Custom thumbnail successfully applied!');
-    } catch (err: any) {
-      console.error('Thumbnail upload error detail:', err);
-      const msg = err?.message || err?.error_description || (typeof err === 'string' ? err : 'Unknown storage error');
-      alert(`Failed to upload custom thumbnail: ${msg}`);
-    } finally {
-      setThumbnailUploading(false);
-    }
-  };
-
-  const deleteCurrentVideo = async () => {
-    if (!currentVideoId || !currentVideoFilename) return;
-    if (!confirm('Are you sure you want to delete this recorded video?')) return;
-    
-    setUploading(true);
-    // Delete from storage
-    const vttFilename = currentVideoFilename.replace('.webm', '.vtt');
-    await supabase.storage.from('videos').remove([currentVideoFilename, vttFilename]);
-    // Delete from DB
-    await supabase.from('videos').delete().eq('id', currentVideoId);
-    
-    setShareLink('');
-    setCurrentVideoId(null);
-    setCurrentVideoFilename(null);
-    setTitle('');
-    setUploading(false);
-    alert('Video successfully deleted! Free storage restored.');
-  };
-
-  const stopStreams = () => {
-    streamRef.current?.getTracks().forEach(t => t.stop());
-    if (screenVideoRef.current?.srcObject) (screenVideoRef.current.srcObject as MediaStream).getTracks().forEach(t => t.stop());
-    if (cameraVideoRef.current?.srcObject) (cameraVideoRef.current.srcObject as MediaStream).getTracks().forEach(t => t.stop());
-    if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
-    if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-      audioContextRef.current.close().catch(console.error);
-    }
-  };
-
-  const startCountdown = async () => {
-    if (!title.trim()) return alert('Please add a title for the video first.');
-    setShareLink('');
-
-    let camStream: MediaStream | null = null;
-    let screenStream: MediaStream | null = null;
-
-    try {
-      const audioConstraints = enhanceMic 
-        ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } 
-        : true;
-
-      // 1. Get Camera/Mic first
-      try {
-        if (mode === 'camera' || mode === 'combo') {
-          camStream = await navigator.mediaDevices.getUserMedia({ 
-            video: { 
-              facingMode: 'user', 
-              width: { ideal: 1280 }, 
-              height: { ideal: 720 },
-              frameRate: { ideal: 30, max: 60 } 
-            }, 
-            audio: audioConstraints 
-          });
-        } else {
-          // Screen-only: mic is optional — don't abort if denied/not found
-          try {
-            camStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
-          } catch {
-            camStream = new MediaStream();
-          }
-        }
-      } catch (camErr: any) {
-        console.error("Camera/Mic Error:", camErr);
-        if (camErr.name === 'NotAllowedError') return alert('Camera/Microphone access was denied. Please enable permissions in your browser settings.');
-        if (camErr.name === 'NotFoundError') return alert('No camera or microphone found on this device.');
-        throw camErr;
-      }
-
-      // 2. Get Screen Stream if needed
-      if (mode === 'screen' || mode === 'combo') {
-        try {
-          screenStream = await navigator.mediaDevices.getDisplayMedia({ 
-            video: {
-              frameRate: { ideal: 30 }
-            },
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true
-            }
-          });
-        } catch (screenErr: any) {
-          console.error("Screen Share Error:", screenErr);
-          // If user cancels screen share, stop the camera we just opened
-          if (camStream) camStream.getTracks().forEach(t => t.stop());
-          if (screenErr.name === 'NotAllowedError') return; // User just clicked cancel, no need for scary alert
-          throw screenErr;
-        }
-      }
-    } catch (err: any) {
-      console.error("General Media Error:", err);
-      const isTimeout = err.message?.toLowerCase().includes('timeout') || err.name === 'AbortError';
-      return alert(isTimeout 
-        ? 'Media capture timed out. This often happens if the hardware is busy or the request was interrupted. Please refresh and try again.' 
-        : `Failed to start: ${err.message || 'Unknown error'}`);
-    }
-
-    setCountdown(3);
-    let count = 3;
-    const interval = setInterval(() => {
-      count -= 1;
-      if (count > 0) {
-        setCountdown(count);
-      } else if (count === 0) {
-        setCountdown('GO!');
-      } else {
-        clearInterval(interval);
-        setCountdown(null);
-        if (script.trim()) {
-          if (integratePrompter) {
-            setShowPrompter(true);
-          } else {
-            localStorage.setItem('prompterScript', script);
-            window.open('/teleprompter.html', 'Prompter', 'width=800,height=600,menubar=no,toolbar=no,location=no,status=no,alwaysRaised=yes');
-          }
-        }
-        beginRecording(camStream!, screenStream);
-      }
-    }, 1000);
-  };
-
-  const recordingStartTimeRef = useRef<number>(0);
-
-  const beginRecording = (camStream: MediaStream, screenStream: MediaStream | null) => {
-    recordingStartTimeRef.current = Date.now();
-    
-    // 1. Create Canvas for dynamic composition
-    const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 720;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    // Source elements for drawing
-    const camVid = document.createElement('video');
-    camVid.srcObject = camStream;
-    camVid.muted = true;
-    camVid.play().catch(e => console.error("Cam play fail", e));
-
-    let screenVid: HTMLVideoElement | null = null;
-    if (screenStream) {
-      screenVid = document.createElement('video');
-      screenVid.srcObject = screenStream;
-      screenVid.muted = true;
-      screenVid.play().catch(e => console.error("Screen play fail", e));
-    }
-
-    const drawFrame = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      // A. Draw background layer
-      const showCamFullscreen = camFullscreenRef.current || mode === 'camera';
-      if (showCamFullscreen && camVid.readyState >= 2 && camVid.videoWidth > 0) {
-        ctx.fillStyle = '#000';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        const aspect = camVid.videoWidth / camVid.videoHeight;
-        const targetW = canvas.width;
-        const targetH = canvas.width / aspect;
-        ctx.drawImage(camVid, 0, (canvas.height - targetH) / 2, targetW, targetH);
-      } else if (screenVid && screenVid.readyState >= 2) {
-        ctx.drawImage(screenVid, 0, 0, canvas.width, canvas.height);
-      } else {
-        ctx.fillStyle = '#16161A';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-      }
-
-      // B. Draw Camera PIP (only when not fullscreen and not camera-only mode)
-      if (!showCamFullscreen && camVid.readyState >= 2 && camVid.videoWidth > 0) {
-        let camW = 320;
-        let camH = 180;
-        if (camExpandedRef.current) { camW = 640; camH = 360; }
-
-        let x = canvas.width - camW - 40;
-        let y = canvas.height - camH - 40;
-        if (camPosition === 'bottom-left') { x = 40; y = canvas.height - camH - 40; }
-        else if (camPosition === 'top-right') { x = canvas.width - camW - 40; y = 40; }
-        else if (camPosition === 'top-left') { x = 40; y = 40; }
-
-        ctx.save();
-        if (camShape === 'circle') {
-          ctx.beginPath();
-          ctx.arc(x + camW / 2, y + camH / 2, camH / 2, 0, Math.PI * 2);
-          ctx.clip();
-          // Draw centered
-          const aspect = camVid.videoWidth / camVid.videoHeight;
-          const dw = camH * aspect;
-          ctx.drawImage(camVid, x + (camW - dw)/2, y, dw, camH);
-        } else {
-          // Rounded Rect
-          const r = 24;
-          ctx.beginPath();
-          ctx.moveTo(x + r, y);
-          ctx.lineTo(x + camW - r, y);
-          ctx.quadraticCurveTo(x + camW, y, x + camW, y + r);
-          ctx.lineTo(x + camW, y + camH - r);
-          ctx.quadraticCurveTo(x + camW, y + camH, x + camW - r, y + camH);
-          ctx.lineTo(x + r, y + camH);
-          ctx.quadraticCurveTo(x, y + camH, x, y + camH - r);
-          ctx.lineTo(x, y + r);
-          ctx.quadraticCurveTo(x, y, x + r, y);
-          ctx.closePath();
-          ctx.clip();
-          ctx.drawImage(camVid, x, y, camW, camH);
-        }
-        ctx.restore();
-      }
-
-      // C. Draw Logo
-      if (logoImg && logoPosition !== 'none') {
-        const lScale = 120 / logoImg.width;
-        const lw = 120;
-        const lh = logoImg.height * lScale;
-        let lx = 40, ly = 40;
-        if (logoPosition === 'top-right') lx = canvas.width - lw - 40;
-        else if (logoPosition === 'bottom-left') ly = canvas.height - lh - 40;
-        else if (logoPosition === 'bottom-right') { lx = canvas.width - lw - 40; ly = canvas.height - lh - 40; }
-        ctx.drawImage(logoImg, lx, ly, lw, lh);
-      }
-
-      animationFrameRef.current = requestAnimationFrame(drawFrame);
-    };
-
-    drawFrame();
-
-    // 2. Audio Merging
-    const canvasStream = canvas.captureStream(30);
-    const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-    audioContextRef.current = audioCtx;
-    const dest = audioCtx.createMediaStreamDestination();
-
-    if (camStream.getAudioTracks().length > 0) {
-      audioCtx.createMediaStreamSource(new MediaStream([camStream.getAudioTracks()[0]])).connect(dest);
-    }
-    if (screenStream && screenStream.getAudioTracks().length > 0) {
-      audioCtx.createMediaStreamSource(new MediaStream([screenStream.getAudioTracks()[0]])).connect(dest);
-    }
-
-    const combined = new MediaStream([
-      ...canvasStream.getVideoTracks(),
-      ...dest.stream.getAudioTracks()
-    ]);
-
-    const mediaRecorder = new MediaRecorder(combined, { mimeType: 'video/webm;codecs=vp8,opus' });
-    mediaRecorderRef.current = mediaRecorder;
-    chunksRef.current = [];
-
-    mediaRecorder.ondataavailable = (e) => {
-      if (e.data.size > 0) chunksRef.current.push(e.data);
-    };
-
-    mediaRecorder.onstop = async () => {
-      setUploading(true);
-      if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
-      
-      const measuredDurationRaw = (Date.now() - recordingStartTimeRef.current) / 1000;
-      const measuredDuration = (isFinite(measuredDurationRaw) && measuredDurationRaw > 0) ? measuredDurationRaw : 0;
-      const blob = new Blob(chunksRef.current, { type: 'video/webm' });
-
-      if (blob.size === 0) {
-        setUploading(false);
-        stopStreams();
-        return alert('Recording produced no data — try again.');
-      }
-
-      const localUrl = URL.createObjectURL(blob);
-      setLocalBlobUrl(localUrl);
-
-      // Get signed upload URL — server generates the filename (C3/M5)
       const signRes = await fetch('/api/sign-upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, ext: 'webm' }),
+        body: JSON.stringify({ title: labelTitle, ext }),
       });
-      if (!signRes.ok) {
-        const e = await signRes.json().catch(() => ({}));
-        setUploading(false);
-        stopStreams(); // M4
-        return alert('Upload failed: ' + (e.error || signRes.statusText));
+      if (signRes.ok) {
+        const { fileName, token, publicUrl } = await signRes.json();
+        const cleanMime =
+          ext === 'vtt' ? 'text/vtt' : ext === 'mp4' ? 'video/mp4' : 'video/webm';
+        const { error } = await supabase.storage
+          .from('videos')
+          .uploadToSignedUrl(fileName, token, blob, {
+            contentType: cleanMime,
+            upsert: false,
+          });
+        if (!error) return { fileName, publicUrl };
       }
-      const { token, fileName, publicUrl } = await signRes.json();
+    } catch {
+      // Fall through to local disk upload when Supabase is paused/offline
+    }
 
-      // Upload via SDK (handles multipart + auth headers correctly)
-      const { error: uploadError } = await supabase.storage
-        .from('videos')
-        .uploadToSignedUrl(fileName, token, blob, { contentType: 'video/webm', upsert: false });
-      if (uploadError) {
-        setUploading(false);
-        stopStreams(); // M4
-        return alert('Upload failed: ' + uploadError.message);
+    // 2. Automatic local-first fallback (/api/local-upload -> public/uploads/)
+    const form = new FormData();
+    form.append('file', blob, `recording.${ext}`);
+    form.append('title', labelTitle);
+    form.append('ext', ext);
+    const localRes = await fetch('/api/local-upload', {
+      method: 'POST',
+      body: form,
+    });
+    if (!localRes.ok) {
+      const errBody = await localRes.json().catch(() => ({}));
+      throw new Error(errBody.error || 'Upload failed');
+    }
+    return (await localRes.json()) as { fileName: string; publicUrl: string };
+  };
+
+  const selectScreenStream = async (): Promise<MediaStream> => {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      throw new Error(
+        'Screen capture is not supported in this embedded browser. Open http://localhost:3000/record in Chrome, Arc, or Safari.'
+      );
+    }
+
+    // Try high-res video first (without display audio, which throws "Not supported" on macOS/Safari/some Chromium builds)
+    try {
+      return await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: 3840 },
+          height: { ideal: 2160 },
+          frameRate: { ideal: 60 },
+        },
+        audio: false,
+      });
+    } catch (firstErr) {
+      // If user explicitly cancelled the picker, rethrow immediately
+      if (firstErr instanceof DOMException && firstErr.name === 'NotAllowedError') {
+        throw firstErr;
       }
-
-      if (generateSrt && script.trim()) {
-        const vttSignRes = await fetch('/api/sign-upload', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title, ext: 'vtt' }),
-        });
-        if (vttSignRes.ok) {
-          const { token: vttToken, fileName: vttFileName } = await vttSignRes.json();
-          const vttBlob = new Blob([createVTT(script)], { type: 'text/vtt' });
-          const { error: vttErr } = await supabase.storage
-            .from('videos')
-            .uploadToSignedUrl(vttFileName, vttToken, vttBlob, { contentType: 'text/vtt', upsert: false });
-          if (vttErr) console.warn('VTT upload failed:', vttErr.message); // H2
-        } else {
-          console.warn('VTT sign failed:', await vttSignRes.text()); // H2
-        }
-      }
-
+      // Fallback to simplest universal getDisplayMedia({ video: true })
       try {
-        const saveRes = await fetch('/api/save-video', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title, fileName, duration: measuredDuration || 0 }),
-        });
-        if (!saveRes.ok) {
-          // H3: DB failed — delete orphaned storage object
-          fetch('/api/delete-upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileName }) }).catch(console.error);
-          throw new Error(await saveRes.text());
+        return await navigator.mediaDevices.getDisplayMedia({ video: true });
+      } catch (secondErr) {
+        if (secondErr instanceof DOMException && secondErr.name === 'NotSupportedError') {
+          throw new Error(
+            'This browser/webview does not support screen capture (NotSupportedError). Open http://localhost:3000/record in Chrome, Arc, or Safari.'
+          );
         }
-        const dbData = await saveRes.json();
-        setShareLink(`${window.location.origin}/v/${dbData.id}`);
-        setCurrentVideoId(dbData.id);
-        setCurrentVideoFilename(fileName);
-      } catch (dbErr: any) {
-        console.error("DB Insert Error:", dbErr);
-        alert('Video uploaded but could not be saved. Check console for details.');
+        throw secondErr;
+      }
+    }
+  };
+
+  const previewScreen = async () => {
+    setErrorMsg('');
+    try {
+      screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+      const display = await selectScreenStream();
+      screenStreamRef.current = display;
+      const sVid = document.createElement('video');
+      sVid.srcObject = display;
+      sVid.muted = true;
+      sVid.playsInline = true;
+      await sVid.play();
+      screenVideoRef.current = sVid;
+
+      display.getVideoTracks()[0]?.addEventListener('ended', () => {
+        screenStreamRef.current = null;
+        screenVideoRef.current = null;
+        if (mainRecorderRef.current?.state === 'recording') {
+          stopRecording();
+        }
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not capture screen');
+    }
+  };
+
+  const startRecording = async () => {
+    setErrorMsg('');
+    setCreatedVideoId(null);
+    setShareLink('');
+    markersRef.current = [];
+    setMarkers([]);
+
+    try {
+      // Request display media if scene needs screen and we don't already have a live preview stream
+      if (scene !== 'camera' && (!screenStreamRef.current || !screenStreamRef.current.active)) {
+        const display = await selectScreenStream();
+        screenStreamRef.current = display;
+        const sVid = document.createElement('video');
+        sVid.srcObject = display;
+        sVid.muted = true;
+        sVid.playsInline = true;
+        await sVid.play();
+        screenVideoRef.current = sVid;
+
+        display.getVideoTracks()[0]?.addEventListener('ended', () => {
+          stopRecording();
+        });
       }
 
-      setUploading(false);
-      stopStreams();
-    };
+      // Clean 3-2-1 countdown, then completely hide overlay & wait 250ms BEFORE starting recorder
+      // so neither the countdown nor "GO!" ever appear in the recorded video
+      for (const step of [3, 2, 1] as const) {
+        setCountdown(step);
+        await new Promise((r) => setTimeout(r, 700));
+      }
+      setCountdown(null);
+      await new Promise((r) => setTimeout(r, 260));
 
-    mediaRecorder.start(100); 
-    setIsRecording(true);
-    
-    if (videoPreviewRef.current) {
-      videoPreviewRef.current.srcObject = combined;
-      videoPreviewRef.current.play().catch(console.error);
+      // Build main recording stream
+      // If multiTrack is enabled and scene is combo, record clean screen track + separate webcam track!
+      const useCleanScreenTrack = multiTrack && scene === 'combo' && screenStreamRef.current;
+      const baseVideoTrack = useCleanScreenTrack
+        ? screenStreamRef.current!.getVideoTracks()[0]
+        : previewCanvasRef.current!.captureStream(30).getVideoTracks()[0];
+
+      const mainStream = new MediaStream([baseVideoTrack]);
+
+      // Attach processed Studio Mic audio
+      const processedAudioTrack = micChainRef.current?.outputStream.getAudioTracks()[0];
+      if (processedAudioTrack) {
+        mainStream.addTrack(processedAudioTrack);
+      } else if (micStreamRef.current?.getAudioTracks()[0]) {
+        mainStream.addTrack(micStreamRef.current.getAudioTracks()[0]);
+      }
+
+      const mimeType = pickBestMimeType();
+      const bitrate = highBitrate ? 16_000_000 : 8_000_000;
+
+      mainChunksRef.current = [];
+      const mainRec = new MediaRecorder(mainStream, {
+        ...(mimeType ? { mimeType } : {}),
+        videoBitsPerSecond: bitrate,
+        audioBitsPerSecond: 192_000,
+      });
+      mainRec.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) mainChunksRef.current.push(e.data);
+      };
+      mainRecorderRef.current = mainRec;
+
+      // Optional separate webcam track for Recordly-style decoupled post-editing
+      webcamChunksRef.current = [];
+      if (useCleanScreenTrack && cameraStreamRef.current) {
+        const camRec = new MediaRecorder(cameraStreamRef.current, {
+          ...(mimeType ? { mimeType } : {}),
+          videoBitsPerSecond: 4_000_000,
+        });
+        camRec.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) webcamChunksRef.current.push(e.data);
+        };
+        webcamRecorderRef.current = camRec;
+        camRec.start(1000);
+      } else {
+        webcamRecorderRef.current = null;
+      }
+
+      mainRec.start(1000);
+      recordStartTimeRef.current = Date.now();
+      setElapsedSec(0);
+      isPausedRef.current = false;
+      setIsPaused(false);
+      setIsRecording(true);
+      window.postMessage({ type: 'SHINOBI_RECORD_START' }, '*');
+      if (integratePrompter && script.trim()) setShowPrompter(true);
+    } catch (err) {
+      setCountdown(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Could not start recording');
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.requestData(); // flush final chunk before stop
-      mediaRecorderRef.current.stop();
-    }
+    const mainRec = mainRecorderRef.current;
+    if (!mainRec || mainRec.state === 'inactive') return;
+
     setIsRecording(false);
+    isPausedRef.current = false;
+    setIsPaused(false);
     setShowPrompter(false);
+    const totalDurationSec = Math.max(1, elapsedSec || Math.round((Date.now() - recordStartTimeRef.current) / 1000));
+
+    const finishUpload = async () => {
+      setUploading(true);
+      setUploadStage('Collecting auto-zoom clicks…');
+      try {
+        // Pull captured clicks & 3s-hold ultra-zooms automatically from Chrome Extension (if installed)
+        const extEvents = await new Promise<RecordingMarker[]>((resolve) => {
+          const timer = window.setTimeout(() => {
+            pendingExtResolverRef.current = null;
+            resolve([]);
+          }, 450);
+          pendingExtResolverRef.current = (evs) => {
+            window.clearTimeout(timer);
+            resolve(evs);
+          };
+          window.postMessage({ type: 'SHINOBI_RECORD_STOP' }, '*');
+        });
+
+        const mergedMarkers = [...markersRef.current, ...extEvents].sort(
+          (a, b) => a.timeSec - b.timeSec
+        );
+        markersRef.current = mergedMarkers;
+        setMarkers(mergedMarkers);
+
+        setUploadStage('Finalizing recording…');
+        const mainBlob = new Blob(mainChunksRef.current, { type: mainRec.mimeType || 'video/webm' });
+        if (mainBlob.size === 0) throw new Error('Empty recording buffer');
+
+        const blobUrl = URL.createObjectURL(mainBlob);
+        setLocalBlobUrl(blobUrl);
+
+        const finalTitle = title.trim() || `Studio Recording ${new Date().toLocaleDateString()}`;
+        setUploadStage('Saving main video track…');
+        const mainUpload = await uploadBlob(mainBlob, 'webm', finalTitle);
+
+        let webcamFileName: string | undefined;
+        let webcamPublicUrl: string | undefined;
+        if (webcamChunksRef.current.length > 0) {
+          setUploadStage('Saving decoupled webcam track…');
+          const camBlob = new Blob(webcamChunksRef.current, { type: 'video/webm' });
+          if (camBlob.size > 0) {
+            const camUpload = await uploadBlob(camBlob, 'webm', `${finalTitle}-webcam`);
+            webcamFileName = camUpload.fileName;
+            webcamPublicUrl = camUpload.publicUrl;
+          }
+        }
+
+        if (script.trim()) {
+          setUploadStage('Saving script captions…');
+          const vttBlob = createVTT(script.trim());
+          await uploadBlob(vttBlob, 'vtt', `${finalTitle}-vtt`).catch(() => {});
+        }
+
+        setUploadStage('Saving project to Studio…');
+        const saveRes = await fetch('/api/save-video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: finalTitle,
+            fileName: mainUpload.fileName,
+            publicUrl: mainUpload.publicUrl,
+            webcamFileName,
+            webcamPublicUrl,
+            duration: totalDurationSec,
+            markers: markersRef.current,
+          }),
+        });
+        if (!saveRes.ok) throw new Error('Failed to save video metadata');
+        const saved = await saveRes.json();
+
+        setCreatedVideoId(saved.id);
+        setShareLink(`${window.location.origin}/v/${saved.id}`);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Upload failed');
+      } finally {
+        setUploading(false);
+        setUploadStage('');
+        screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+        screenStreamRef.current = null;
+        screenVideoRef.current = null;
+      }
+    };
+
+    const camRec = webcamRecorderRef.current;
+    mainRec.onstop = () => {
+      if (camRec && camRec.state !== 'inactive') {
+        camRec.onstop = () => finishUpload();
+        camRec.stop();
+      } else {
+        finishUpload();
+      }
+    };
+    mainRec.stop();
+  };
+
+  const formatTimer = (s: number) => {
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m < 10 ? '0' : ''}${m}:${r < 10 ? '0' : ''}${r}`;
   };
 
   return (
-    <div className="min-h-screen bg-[#F3F1FD] text-slate-800 font-sans selection:bg-indigo-100 flex py-10 px-4">
-      
-      {/* 🔴 RECORDING BANNER */}
-      {isRecording && (
-        <div className="fixed top-0 left-0 w-full bg-rose-500 text-white text-center py-2 font-semibold z-50 animate-pulse flex items-center justify-center gap-2 text-sm tracking-wide shadow-md">
-          <div className="w-2.5 h-2.5 bg-white rounded-full animate-ping"></div>
-          Recording in Progress
-        </div>
-      )}
-
-      {/* ⏱ COUNTDOWN OVERLAY */}
+    <StudioShell
+      fullWidth
+      rightSlot={
+        isRecording ? (
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-mono font-bold">
+              <span className={`w-2 h-2 rounded-full ${isPaused ? 'bg-amber-400' : 'bg-rose-500 animate-pulse'}`} />
+              {isPaused ? 'PAUSED' : 'REC'} {formatTimer(elapsedSec)}
+            </span>
+            <button
+              onClick={addZoomMarker}
+              className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              title="Press Z while recording"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+              Mark Zoom (Z) · {markers.length}
+            </button>
+          </div>
+        ) : null
+      }
+    >
+      {/* Countdown Overlay */}
       {countdown !== null && (
-        <div className="fixed inset-0 bg-white/95 flex flex-col items-center justify-center z-[60] backdrop-blur-xl transition-all">
-          <div className="text-10xl md:text-[200px] font-black text-[#732C3F] animate-bounce tracking-tighter">{countdown}</div>
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center">
+          <div className="text-8xl font-black tracking-tight text-white animate-pulse">
+            {countdown}
+          </div>
         </div>
       )}
 
-      {/* 📝 SLEEK NATIVE FLOATING TELEPROMPTER */}
+      {/* Floating Native Teleprompter (Fixed crisp white text in both Light & Dark mode + Always-On-Top PiP button) */}
       {showPrompter && (
-        <div className="fixed top-12 left-1/2 -translate-x-1/2 w-full max-w-4xl flex flex-col items-center gap-4 z-40">
-          
-          {/* Controls Pill (Always visible, small, sleek) */}
-          <div className="bg-black/90 backdrop-blur-xl border border-white/10 shadow-2xl rounded-full px-6 py-4 flex items-center justify-between gap-8 text-white w-[350px]">
-            <div className="flex items-center gap-4">
-              <button onClick={() => setPrompterVisible(!prompterVisible)} className="bg-white/10 hover:bg-white/20 p-2.5 rounded-full transition" title="Toggle Visibility">
-                {prompterVisible ? (
-                  <svg className="w-5 h-5 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" /></svg>
-                ) : (
-                  <svg className="w-5 h-5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
-                )}
-              </button>
-              
-              <button onClick={() => setPrompterPaused(!prompterPaused)} className={`${prompterPaused ? 'bg-[#732C3F] hover:bg-[#1A0B12]' : 'bg-rose-500 hover:bg-rose-400'} p-2.5 rounded-full transition shadow-lg`}>
-                {prompterPaused ? (
-                  <svg className="w-5 h-5 text-white ml-0.5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
-                ) : (
-                  <svg className="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" /></svg>
-                )}
-              </button>
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 w-full max-w-3xl px-4 z-40 flex flex-col items-center gap-3">
+          <div
+            className="backdrop-blur-xl rounded-full px-5 py-2.5 flex flex-wrap items-center justify-center gap-4 shadow-2xl"
+            style={{ backgroundColor: 'rgba(14, 11, 18, 0.96)', border: '1px solid rgba(255,255,255,0.18)', color: '#FFFFFF' }}
+          >
+            <button
+              onClick={() => setPrompterVisible((v) => !v)}
+              className="p-2 rounded-full cursor-pointer"
+              style={{ backgroundColor: 'rgba(255,255,255,0.12)', color: '#FFFFFF' }}
+              title="Hide/Show text"
+            >
+              {prompterVisible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+            <button
+              onClick={() => setPrompterPaused((p) => !p)}
+              className="p-2 rounded-full cursor-pointer"
+              style={{ backgroundColor: '#A52A3A', color: '#FFFFFF' }}
+              title="Play / Pause scroll"
+            >
+              {prompterPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+            </button>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-mono uppercase" style={{ color: '#C7BFD0' }}>
+                Speed
+              </span>
+              <input
+                type="range"
+                min="0.2"
+                max="3.0"
+                step="0.1"
+                value={prompterSpeed}
+                onChange={(e) => setPrompterSpeed(parseFloat(e.target.value))}
+                className="w-24 studio-range"
+              />
+              <span className="text-xs font-mono font-bold w-8" style={{ color: '#FFFFFF' }}>
+                {prompterSpeed.toFixed(1)}x
+              </span>
             </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-mono uppercase" style={{ color: '#C7BFD0' }}>
+                Size
+              </span>
+              <input
+                type="range"
+                min="20"
+                max="52"
+                step="2"
+                value={prompterFontSize}
+                onChange={(e) => setPrompterFontSize(parseInt(e.target.value, 10))}
+                className="w-16 studio-range"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await openFloatingTeleprompter(script, prompterSpeed);
+                setShowPrompter(false);
+              }}
+              className="px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer"
+              style={{ backgroundColor: '#A52A3A', color: '#FFFFFF' }}
+              title="Float always-on-top over Instagram, PDF, Word, etc. (never recorded when sharing a Tab/Window)"
+            >
+              Float Over Apps (PiP)
+            </button>
+          </div>
 
-            <div className="flex items-center gap-3">
-               <span className="text-[10px] font-bold uppercase tracking-widest opacity-60">Speed</span>
-               <input type="range" min="0.1" max="2" step="0.1" value={prompterSpeed} onChange={e => setPrompterSpeed(parseFloat(e.target.value))} className="w-24 accent-[#732C3F] h-1.5 bg-white/20 rounded-lg appearance-none cursor-pointer" />
+          {prompterVisible && (
+            <div
+              className="w-full h-[32vh] backdrop-blur-md rounded-3xl overflow-hidden shadow-2xl"
+              style={{ backgroundColor: 'rgba(11, 9, 12, 0.92)', border: '1px solid rgba(255,255,255,0.18)' }}
+            >
+              {script.trim() ? (
+                <div
+                  ref={prompterRef}
+                  className="h-full overflow-y-auto p-8 pb-[25vh] text-center font-semibold leading-relaxed scrollbar-hide"
+                  style={{ fontSize: `${prompterFontSize}px`, color: '#FFFFFF' }}
+                >
+                  {script.split('\n').map((line, i) => (
+                    <p key={i} className="mb-6" style={{ color: '#FFFFFF' }}>
+                      {line || '\u00A0'}
+                    </p>
+                  ))}
+                </div>
+              ) : (
+                <div className="h-full p-6 flex flex-col justify-center gap-3">
+                  <p className="text-xs font-mono uppercase tracking-wider text-center" style={{ color: '#C7BFD0' }}>
+                    Paste your script here to start reading
+                  </p>
+                  <textarea
+                    value={script}
+                    onChange={(e) => setScript(e.target.value)}
+                    rows={4}
+                    placeholder="Type or paste your teleprompter script…"
+                    className="w-full p-4 rounded-2xl text-base resize-none focus:outline-none"
+                    style={{
+                      backgroundColor: '#141016',
+                      border: '1px solid rgba(255,255,255,0.18)',
+                      color: '#FFFFFF',
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="max-w-7xl w-full mx-auto px-5 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* LEFT: OBS Live Monitor + Scene Switcher + Record Controls */}
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              disabled={isRecording}
+              placeholder="Recording title (e.g. Q4 Brand Audit — ShinobiRise)"
+              className="flex-1 px-4 py-3 rounded-2xl bg-[#141016] border border-white/[0.08] text-white placeholder-[#9E95A6]/60 text-sm font-medium focus:outline-none focus:border-[#A52A3A] transition"
+            />
+          </div>
+
+          {/* Live 16:9 Scene Monitor (Drag webcam bubble freely anywhere in Combo mode!) */}
+          <div
+            className="relative aspect-video w-full rounded-3xl overflow-hidden bg-black border border-white/10 shadow-2xl select-none"
+            onMouseDown={(e) => {
+              if (scene !== 'combo') return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              isDraggingCamRef.current = true;
+              const x = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width));
+              const y = Math.max(0.08, Math.min(0.92, (e.clientY - rect.top) / rect.height));
+              setCamCustomPos({ x, y });
+            }}
+            onMouseMove={(e) => {
+              if (!isDraggingCamRef.current || scene !== 'combo') return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const x = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width));
+              const y = Math.max(0.08, Math.min(0.92, (e.clientY - rect.top) / rect.height));
+              setCamCustomPos({ x, y });
+            }}
+            onMouseUp={() => {
+              isDraggingCamRef.current = false;
+            }}
+            onMouseLeave={() => {
+              isDraggingCamRef.current = false;
+            }}
+          >
+            <canvas
+              ref={previewCanvasRef}
+              width={1920}
+              height={1080}
+              className={`w-full h-full object-contain ${scene === 'combo' ? 'cursor-grab active:cursor-grabbing' : ''}`}
+            />
+            {scene === 'combo' && (
+              <span className="pointer-events-none absolute bottom-3 left-4 px-2.5 py-1 rounded-lg bg-black/65 backdrop-blur border border-white/10 text-[10px] font-mono text-white/75">
+                Drag anywhere on preview to move camera
+              </span>
+            )}
+            <div className="absolute top-4 left-4 flex items-center gap-2">
+              <span className="px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur border border-white/10 text-[10px] font-mono uppercase tracking-wider text-white">
+                {scene.toUpperCase()}
+              </span>
+              {multiTrack && scene === 'combo' && (
+                <span className="px-2.5 py-1 rounded-lg bg-sky-500/20 backdrop-blur border border-sky-500/30 text-[10px] font-mono uppercase tracking-wider text-sky-300">
+                  Multi-track Active
+                </span>
+              )}
+              {highBitrate && (
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 backdrop-blur border border-emerald-500/30 text-[10px] font-mono uppercase tracking-wider text-emerald-300">
+                  4K Ultra-Zoom Ready
+                </span>
+              )}
+              {extensionReady && (
+                <span className="px-2.5 py-1 rounded-lg bg-fuchsia-500/20 backdrop-blur border border-fuchsia-400/40 text-[10px] font-mono uppercase tracking-wider text-fuchsia-200">
+                  Auto-Zoom Extension Active
+                </span>
+              )}
             </div>
           </div>
 
-          {/* Scrolling Text Window */}
-          {prompterVisible && (
-            <div className="w-full h-[35vh] bg-black/80 backdrop-blur-md rounded-3xl border border-white/20 shadow-2xl overflow-hidden flex transition-all">
-              <div ref={prompterRef} className="flex-1 overflow-y-auto w-full p-8 md:p-12 pb-[35vh] scrollbar-hide text-center font-medium leading-relaxed" style={{ fontSize: '44px', lineHeight: '1.4', color: '#f8fafc' }}>
-                {script.split('\n').map((line, i) => (
-                  <p key={i} className="mb-10">{line || '\u00A0'}</p>
+          {/* OBS Scene Switcher */}
+          <div className="bg-[#141016] border border-white/[0.08] rounded-2xl p-4">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-mono uppercase tracking-wider text-[#9E95A6] flex items-center gap-2">
+                <Layers className="w-3.5 h-3.5 text-[#A52A3A]" />
+                OBS Live Scenes
+              </span>
+              <span className="text-[11px] text-[#9E95A6]">
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white font-mono">C</kbd> Cam Full ↔ Bubble ·{' '}
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white font-mono">S</kbd> Screen Only ·{' '}
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white font-mono">B</kbd> Split ·{' '}
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white font-mono">Z</kbd> Zoom
+              </span>
+            </div>
+            <SceneSwitcher scene={scene} onChange={setScene} />
+          </div>
+
+          {/* Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#141016] border border-white/[0.08] rounded-2xl p-4">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!isRecording ? (
+                <>
+                  <button
+                    onClick={startRecording}
+                    disabled={uploading}
+                    className="px-6 py-3.5 rounded-2xl bg-[#A52A3A] hover:bg-[#C03547] disabled:opacity-40 text-white font-semibold text-sm flex items-center gap-2.5 shadow-lg shadow-[#A52A3A]/25 transition cursor-pointer"
+                  >
+                    <Circle className="w-4 h-4 fill-current" />
+                    Start Recording
+                  </button>
+                  {scene !== 'camera' && (
+                    <button
+                      type="button"
+                      onClick={previewScreen}
+                      disabled={uploading}
+                      className="px-4 py-3.5 rounded-2xl bg-[#1D1720] hover:bg-white/10 border border-white/10 text-white font-semibold text-xs flex items-center gap-2 transition cursor-pointer"
+                    >
+                      Select Screen
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={togglePauseRecording}
+                    className="px-4 py-3.5 rounded-2xl bg-[#1D1720] hover:bg-white/10 border border-white/15 text-white font-semibold text-xs flex items-center gap-2 transition cursor-pointer"
+                    title="Press Space once to Pause/Resume"
+                  >
+                    {isPaused ? <Play className="w-4 h-4 text-[#A52A3A]" /> : <Pause className="w-4 h-4 text-[#A52A3A]" />}
+                    {isPaused ? 'Resume (Space)' : 'Pause (Space)'}
+                  </button>
+                  <button
+                    onClick={stopRecording}
+                    className="px-6 py-3.5 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-sm flex items-center gap-2.5 shadow-lg shadow-rose-600/30 transition cursor-pointer"
+                    title="Double-tap Space to Stop & Save"
+                  >
+                    <Square className="w-4 h-4 fill-current" />
+                    Stop &amp; Save ({formatTimer(elapsedSec)})
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPrompter((prev) => !prev);
+                  setPrompterVisible(true);
+                }}
+                className={`px-4 py-3.5 rounded-2xl border text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  showPrompter
+                    ? 'bg-[#A52A3A]/20 border-[#A52A3A] text-white'
+                    : 'bg-[#1D1720] hover:bg-white/10 border-white/10 text-white'
+                }`}
+              >
+                <FileText className="w-4 h-4 text-[#A52A3A]" />
+                {showPrompter ? 'Hide Teleprompter' : 'Teleprompter'}
+              </button>
+
+              {isRecording && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setScene((prev) => (prev === 'camera' ? 'combo' : 'camera'))}
+                    className={`px-4 py-3.5 rounded-2xl border text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+                      scene === 'camera'
+                        ? 'bg-[#A52A3A] border-[#A52A3A] text-white'
+                        : 'bg-[#1D1720] hover:bg-white/10 border-white/10 text-white'
+                    }`}
+                    title="Press C to toggle Camera Fullscreen ↔ Screen + Bubble"
+                  >
+                    {scene === 'camera' ? 'Back to Screen + Cam (C)' : 'Cam Fullscreen (C)'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setScene((prev) => (prev === 'screen' ? 'combo' : 'screen'))}
+                    className={`px-4 py-3.5 rounded-2xl border text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+                      scene === 'screen'
+                        ? 'bg-[#A52A3A] border-[#A52A3A] text-white'
+                        : 'bg-[#1D1720] hover:bg-white/10 border-white/10 text-white'
+                    }`}
+                    title="Press S to toggle Screen Only ↔ Screen + Bubble"
+                  >
+                    {scene === 'screen' ? 'Show Cam Bubble (S)' : 'Screen Only (S)'}
+                  </button>
+
+                  <button
+                    onClick={addZoomMarker}
+                    className="px-4 py-3.5 rounded-2xl bg-[#1D1720] hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer"
+                  >
+                    <Bookmark className="w-4 h-4 text-[#A52A3A]" />
+                    Zoom Marker ({markers.length})
+                  </button>
+                </>
+              )}
+            </div>
+
+            {uploading && (
+              <div className="flex items-center gap-2.5 text-xs text-amber-300 font-medium">
+                <div className="w-4 h-4 border-2 border-amber-400/30 border-t-amber-400 rounded-full animate-spin" />
+                {uploadStage}
+              </div>
+            )}
+          </div>
+
+          {errorMsg && (
+            <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs">
+              {errorMsg}
+            </div>
+          )}
+
+          {/* Post-Recording Success Banner */}
+          {createdVideoId && (
+            <div className="p-5 rounded-3xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold text-white">Recording saved to ShinobiRise Studio!</h3>
+                  <p className="text-xs text-emerald-200/80">
+                    {markers.length > 0
+                      ? `${markers.length} zoom markers captured — ready to polish in the Studio Editor.`
+                      : 'Open in Studio to add Recordly frames, Ultra Zooms, Click Effects & 4K MP4 export.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(shareLink);
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1800);
+                  }}
+                  className="px-3.5 py-2.5 rounded-xl bg-black/40 hover:bg-black/60 border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copied ? 'Copied' : 'Copy Link'}
+                </button>
+                <Link
+                  href={`/edit/${createdVideoId}`}
+                  className="px-4 py-2.5 rounded-xl bg-[#A52A3A] hover:bg-[#C03547] text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-[#A52A3A]/20"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  Open in Studio
+                </Link>
+              </div>
+            </div>
+          )}
+
+          {localBlobUrl && !uploading && (
+            <div className="bg-[#141016] border border-white/[0.08] rounded-3xl p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-white">Instant Local Playback Preview</span>
+                <a
+                  href={localBlobUrl}
+                  download={`${title || 'shinobi-recording'}.webm`}
+                  className="text-sky-400 hover:underline font-medium"
+                >
+                  Download raw .webm backup
+                </a>
+              </div>
+              <video
+                src={localBlobUrl}
+                controls
+                className="w-full aspect-video rounded-2xl bg-black border border-white/10"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* RIGHT: Studio Audio Mixer, Webcam Background Removal & Teleprompter */}
+        <div className="lg:col-span-4 flex flex-col gap-4">
+          {/* Audio Chain Card */}
+          <div className="bg-[#141016] border border-white/[0.08] rounded-3xl p-5 flex flex-col gap-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-mono uppercase tracking-wider text-[#9E95A6] flex items-center gap-2">
+                <Mic className="w-3.5 h-3.5 text-[#A52A3A]" />
+                Studio Mic Chain
+              </h2>
+              <span className="text-[10px] font-mono text-emerald-400">HPF · EQ · COMP · LIM</span>
+            </div>
+
+            <AudioMeter {...meter} />
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(['raw', 'broadcast', 'podcast'] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setMicPreset(p)}
+                  className={`py-2 rounded-xl text-xs font-semibold capitalize border transition cursor-pointer ${
+                    micPreset === p
+                      ? 'bg-[#A52A3A]/20 border-[#A52A3A] text-white'
+                      : 'bg-[#0B090C] border-white/[0.08] text-[#9E95A6] hover:text-white'
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <div className="flex justify-between text-[11px] text-[#9E95A6] mb-1">
+                <span>Noise Gate Threshold</span>
+                <span className="font-mono text-white">{noiseGateDb} dB</span>
+              </div>
+              <input
+                type="range"
+                min={-75}
+                max={-24}
+                step={1}
+                value={noiseGateDb}
+                onChange={(e) => setNoiseGateDb(Number(e.target.value))}
+                className="w-full studio-range"
+              />
+            </div>
+          </div>
+
+          {/* Camera & Multi-Track Card */}
+          <div className="bg-[#141016] border border-white/[0.08] rounded-3xl p-5 flex flex-col gap-4">
+            <h2 className="text-xs font-mono uppercase tracking-wider text-[#9E95A6] flex items-center gap-2">
+              <Sliders className="w-3.5 h-3.5 text-[#A52A3A]" />
+              Camera &amp; Capture
+            </h2>
+
+            <div>
+              <span className="text-[11px] text-[#9E95A6] block mb-2">Webcam Background</span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: 'none', label: 'Normal' },
+                    { id: 'blur', label: 'AI Blur' },
+                    { id: 'transparent', label: 'Remove BG' },
+                    { id: 'chroma', label: 'Green Screen' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setBgMode(opt.id)}
+                    className={`py-2 px-2.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
+                      bgMode === opt.id
+                        ? 'bg-[#A52A3A]/20 border-[#A52A3A] text-white'
+                        : 'bg-[#0B090C] border-white/[0.08] text-[#9E95A6] hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
                 ))}
               </div>
             </div>
-          )}
-        </div>
-      )}
 
-      <div className="max-w-4xl w-full mx-auto bg-white rounded-[40px] shadow-2xl shadow-indigo-900/5 p-8 md:p-12 relative overflow-hidden">
-        
-        <a href="/dashboard" className="inline-flex items-center gap-2 text-slate-500 hover:text-[#732C3F] transition-colors mb-6 font-medium text-sm">
-          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
-          Back to Dashboard
-        </a>
-
-        <h1 className="text-3xl font-bold tracking-tight text-slate-900 mb-8">Record New Audit</h1>
-
-        <input type="text" value={title} onChange={e => setTitle(e.target.value)} disabled={isRecording} placeholder="Audit Title (e.g. Acme Corp Redesign)" className="w-full p-5 text-xl font-medium border border-slate-200 rounded-2xl mb-8 bg-slate-50 placeholder-slate-400 focus:outline-none focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 focus:bg-white transition-all" />
-
-        {/* RECORDING SETTINGS */}
-        <div className="mb-8">
-          <h3 className="text-sm font-semibold mb-3 text-slate-400 uppercase tracking-wider">Recording Mode</h3>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-            <button onClick={() => setMode('screen')} disabled={isRecording} className={`p-4 rounded-2xl border-2 font-semibold transition-all flex items-center justify-center gap-2 ${mode === 'screen' ? 'border-[#732C3F] bg-[#732C3F]/5 text-[#732C3F] shadow-sm' : 'border-slate-100 bg-white text-slate-500 hover:border-slate-200 hover:bg-slate-50'}`}>
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
-              Screen
-            </button>
-            <button onClick={() => setMode('camera')} disabled={isRecording} className={`p-4 rounded-2xl border-2 font-semibold transition-all flex items-center justify-center gap-2 ${mode === 'camera' ? 'border-[#732C3F] bg-[#732C3F]/5 text-[#732C3F] shadow-sm' : 'border-slate-100 bg-white text-slate-500 hover:border-slate-200 hover:bg-slate-50'}`}>
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-              Camera
-            </button>
-            <button onClick={() => setMode('combo')} disabled={isRecording} className={`p-4 rounded-2xl border-2 font-semibold transition-all flex items-center justify-center gap-2 ${mode === 'combo' ? 'border-[#732C3F] bg-[#732C3F]/5 text-[#732C3F] shadow-sm' : 'border-slate-100 bg-white text-slate-500 hover:border-slate-200 hover:bg-slate-50'}`}>
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
-              Screen + Cam
-            </button>
-          </div>
-
-          {mode === 'combo' && (
-            <>
-              <div className="animate-in fade-in slide-in-from-top-2 p-5 bg-slate-50 rounded-2xl border border-slate-100">
-                <div className="flex flex-col md:flex-row gap-6">
-                  <div className="flex-1">
-                    <h3 className="text-xs font-semibold mb-3 text-slate-500 uppercase tracking-wider">Camera Placement</h3>
-                    <div className="flex flex-wrap gap-2">
-                       {['bottom-left', 'bottom-right', 'top-left', 'top-right'].map(pos => (
-                         <button key={pos} onClick={() => setCamPosition(pos as any)} disabled={isRecording} className={`px-4 py-2 rounded-full font-medium text-sm transition-all focus:outline-none focus:ring-2 focus:ring-[#732C3F]/20 ${camPosition === pos ? 'bg-[#732C3F] text-white shadow-md' : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300'}`}>
-                           {pos.replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())}
-                         </button>
-                       ))}
-                    </div>
-                  </div>
-                  
-                  <div className="flex-1">
-                    <h3 className="text-xs font-semibold mb-3 text-slate-500 uppercase tracking-wider">Camera Shape</h3>
-                    <div className="flex gap-2">
-                       <button onClick={() => setCamShape('circle')} disabled={isRecording} className={`px-5 py-2 rounded-full font-medium text-sm transition-all flex items-center gap-2 ${camShape === 'circle' ? 'bg-[#732C3F] text-white shadow-md' : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300'}`}>
-                         <div className="w-3 h-3 rounded-full bg-current" /> Circle
-                       </button>
-                       <button onClick={() => setCamShape('rect')} disabled={isRecording} className={`px-5 py-2 rounded-full font-medium text-sm transition-all flex items-center gap-2 ${camShape === 'rect' ? 'bg-[#732C3F] text-white shadow-md' : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300'}`}>
-                         <div className="w-3 h-3 rounded-sm bg-current" /> Rectangle
-                       </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="animate-in fade-in slide-in-from-top-2 p-5 bg-slate-50 rounded-2xl border border-slate-100 mt-4">
-                <h3 className="text-xs font-semibold mb-3 text-slate-500 uppercase tracking-wider">Watermark Logo Image</h3>
-                <div className="flex flex-wrap gap-2 mb-6">
-                   {[
-                     { label: 'Full Logo (Black)', value: '/Shinobiriselogo_black_nobg.png' },
-                     { label: 'Cropped Logo', value: '/cropped-logo.png' },
-                     { label: 'Favicon PNG', value: '/faviconpage.png' },
-                   ].map(logo => (
-                     <button key={logo.value} onClick={() => setLogoSrc(logo.value)} disabled={isRecording} className={`px-4 py-2 rounded-full font-medium text-sm transition-all focus:outline-none focus:ring-2 focus:ring-[#732C3F]/20 ${logoSrc === logo.value ? 'bg-[#732C3F] text-white shadow-md' : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300'}`}>
-                       {logo.label}
-                     </button>
-                   ))}
-                </div>
-                
-                <h3 className="text-xs font-semibold mb-3 text-slate-500 uppercase tracking-wider">Watermark Placement</h3>
-                <div className="flex flex-wrap gap-2">
-                   {['none', 'top-left', 'top-right', 'bottom-left', 'bottom-right'].map(pos => (
-                     <button key={`logo-${pos}`} onClick={() => setLogoPosition(pos as any)} disabled={isRecording} className={`px-4 py-2 rounded-full font-medium text-sm transition-all focus:outline-none focus:ring-2 focus:ring-[#732C3F]/20 ${logoPosition === pos ? 'bg-[#732C3F] text-white shadow-md' : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300'}`}>
-                       {pos === 'none' ? 'None' : pos.replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())}
-                     </button>
-                   ))}
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className="mb-8">
-          <div className="flex justify-between items-end mb-3">
-             <label className="block text-sm font-semibold text-slate-400 uppercase tracking-wider">Audit Script (Prompter)</label>
-             <div className="flex items-center gap-3">
-               {script.trim() && (
-                 <div className="flex items-center gap-2 bg-[#732C3F]/10 px-3 py-1.5 rounded-full">
-                   <input type="checkbox" id="generateSrt" checked={generateSrt} onChange={e => setGenerateSrt(e.target.checked)} disabled={isRecording} className="w-4 h-4 accent-[#732C3F] cursor-pointer rounded border-[#732C3F]/20" />
-                   <label htmlFor="generateSrt" className="text-xs font-bold text-[#732C3F] cursor-pointer">Generate Subtitles (SRT)</label>
-                 </div>
-               )}
-               {script.trim() && (
-                 <div className="flex items-center gap-2 bg-[#732C3F]/10 px-3 py-1.5 rounded-full">
-                   <input type="checkbox" id="integratePrompter" checked={integratePrompter} onChange={e => setIntegratePrompter(e.target.checked)} disabled={isRecording} className="w-4 h-4 accent-[#732C3F] cursor-pointer rounded border-[#732C3F]/20" title="If checked, prompter is visible in video. If unchecked, opens in separate private window." />
-                   <label htmlFor="integratePrompter" className="text-xs font-bold text-[#732C3F] cursor-pointer" title="If checked, prompter is visible in video. If unchecked, opens in separate private window.">Record Prompter On-Screen</label>
-                 </div>
-               )}
-             </div>
-          </div>
-          <textarea value={script} onChange={e => setScript(e.target.value)} placeholder="Write your notes or paste your audit script here. It will automatically float on screen while you record." className="w-full h-32 p-5 text-sm border border-slate-200 rounded-2xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 transition-all resize-none" />
-        </div>
-
-        <div className="relative mb-8 group">
-          <div className="absolute -inset-1 bg-[#732C3F] rounded-3xl blur opacity-0 transition duration-500 group-hover:opacity-10"></div>
-          <video ref={videoPreviewRef} autoPlay muted playsInline className={`relative w-full aspect-video bg-slate-900 rounded-2xl border border-slate-200 object-contain shadow-sm ${isRecording ? 'ring-4 ring-rose-500/30' : ''} transition-all`} />
-          {isRecording && <div className="absolute top-4 left-4 bg-rose-500/90 backdrop-blur px-3 py-1.5 rounded-full text-[10px] uppercase font-bold tracking-widest text-white animate-pulse flex items-center gap-2"><div className="w-2 h-2 bg-white rounded-full"></div> LIVE</div>}
-          
-          {isRecording && mode !== 'camera' && (
-            <div className="absolute bottom-4 right-4 flex items-center gap-2 z-50">
-              {/* Toggle: pip cam ↔ full-screen cam — keyboard C */}
-              <button
-                onClick={toggleCamFullscreen}
-                title="Toggle fullscreen camera (C)"
-                className={`px-4 py-2.5 rounded-xl backdrop-blur font-semibold shadow-lg transition-all flex items-center gap-2 border border-white/10 text-white ${camFullscreen ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-slate-900/80 hover:bg-black'}`}
-              >
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10a3 3 0 11-6 0 3 3 0 016 0zM2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                </svg>
-                {camFullscreen ? 'PIP' : 'Full Cam'}
-              </button>
-
-              {/* Toggle: pip size — keyboard E */}
-              {!camFullscreen && (
-                <button
-                  onClick={toggleCamExpanded}
-                  title="Toggle camera size (E)"
-                  className="bg-slate-900/80 hover:bg-black text-white px-4 py-2.5 rounded-xl backdrop-blur font-semibold shadow-lg transition-all flex items-center gap-2 border border-white/10"
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <span className="text-[11px] text-[#9E95A6] block mb-1.5">Position</span>
+                <select
+                  value={camPosition}
+                  onChange={(e) => {
+                    setCamCustomPos(null);
+                    setCamPosition(
+                      e.target.value as 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left'
+                    );
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-[#0B090C] border border-white/10 text-xs text-white"
                 >
-                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
-                  </svg>
-                  {camExpanded ? 'Shrink' : 'Enlarge'}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center gap-3 mb-10 bg-slate-50 p-5 rounded-2xl border border-slate-100">
-          <input type="checkbox" checked={enhanceMic} onChange={e => setEnhanceMic(e.target.checked)} disabled={isRecording} className="w-5 h-5 accent-indigo-600 cursor-pointer rounded" />
-          <div>
-            <label className="text-sm font-semibold text-slate-800 cursor-pointer" onClick={() => !isRecording && setEnhanceMic(!enhanceMic)}>Studio Audio Quality</label>
-            <p className="text-xs text-slate-500 mt-0.5">Applies live noise cancellation and compressor filters.</p>
-          </div>
-        </div>
-
-        {!isRecording ? (
-          <div className="space-y-4 w-full">
-            <button onClick={startCountdown} className="w-full bg-[#732C3F] hover:bg-[#1A0B12] transition-all text-white text-xl py-6 rounded-3xl font-bold shadow-xl shadow-[#732C3F]/20 hover:shadow-[#732C3F]/30 hover:-translate-y-0.5 flex items-center justify-center gap-3">
-              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
-              Start Recording
-            </button>
-
-            <div className="relative">
-              <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-slate-200"></div></div>
-              <div className="relative flex justify-center text-xs uppercase font-black text-slate-400 bg-white px-4 tracking-widest">Or</div>
+                  <option value="bottom-right">Bottom Right</option>
+                  <option value="bottom-left">Bottom Left</option>
+                  <option value="top-right">Top Right</option>
+                  <option value="top-left">Top Left</option>
+                </select>
+              </div>
+              <div>
+                <span className="text-[11px] text-[#9E95A6] block mb-1.5">Shape</span>
+                <select
+                  value={camShape}
+                  onChange={(e) => setCamShape(e.target.value as 'circle' | 'rect')}
+                  className="w-full px-3 py-2 rounded-xl bg-[#0B090C] border border-white/10 text-xs text-white"
+                >
+                  <option value="circle">Circle</option>
+                  <option value="rect">Rounded Rect</option>
+                </select>
+              </div>
             </div>
 
-            <label className="w-full flex items-center justify-center gap-3 py-4 border-2 border-dashed border-slate-200 hover:border-[#732C3F] hover:bg-rose-50/30 rounded-3xl transition-all cursor-pointer group">
-              <input 
-                type="file" 
-                accept="video/*" 
-                className="hidden" 
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  
-                  setUploading(true);
-                  try {
-                    // Validate extension (M2)
-                    const rawExt = file.name.split('.').pop()?.toLowerCase() ?? '';
-                    const allowedExts = ['mp4', 'mov', 'webm', 'mkv'];
-                    const ext = allowedExts.includes(rawExt) ? rawExt : 'mp4';
-                    const fileTitle = file.name.replace(/\.[^/.]+$/, '');
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="flex justify-between text-[11px] text-[#9E95A6] mb-1">
+                  <span>Face Zoom</span>
+                  <span className="font-mono text-white">{camZoom.toFixed(2)}x</span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={2}
+                  step={0.05}
+                  value={camZoom}
+                  onChange={(e) => setCamZoom(Number(e.target.value))}
+                  className="w-full studio-range"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-[11px] text-[#9E95A6] mb-1">
+                  <span>Vertical Frame</span>
+                  <span className="font-mono text-white">{Math.round(camOffsetY * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={-0.25}
+                  max={0.25}
+                  step={0.02}
+                  value={camOffsetY}
+                  onChange={(e) => setCamOffsetY(Number(e.target.value))}
+                  className="w-full studio-range"
+                />
+              </div>
+            </div>
 
-                    // Server generates filename (C3/M5)
-                    const signRes = await fetch('/api/sign-upload', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ title: fileTitle, ext }),
-                    });
-                    if (!signRes.ok) throw new Error((await signRes.json()).error);
-                    const { token, fileName } = await signRes.json();
-
-                    const { error: uploadError } = await supabase.storage
-                      .from('videos')
-                      .uploadToSignedUrl(fileName, token, file, { contentType: file.type || 'video/webm', upsert: false });
-                    if (uploadError) throw new Error('Storage upload: ' + uploadError.message);
-
-                    // Probe duration
-                    const videoTag = document.createElement('video');
-                    videoTag.src = URL.createObjectURL(file);
-                    videoTag.muted = true;
-                    videoTag.preload = 'metadata';
-                    
-                    const uploadedDuration = await new Promise<number>((resolve) => {
-                      const timeout = setTimeout(() => {
-                        const d = videoTag.duration;
-                        resolve((d && isFinite(d) && d > 0) ? d : 0);
-                      }, 8000);
-
-                      videoTag.onloadedmetadata = () => {
-                        if (videoTag.duration === Infinity) {
-                          videoTag.currentTime = 1e9;
-                          videoTag.onseeked = () => {
-                            clearTimeout(timeout);
-                            resolve(videoTag.currentTime);
-                          };
-                        } else if (isFinite(videoTag.duration)) {
-                          clearTimeout(timeout);
-                          resolve(videoTag.duration);
-                        }
-                      };
-                      
-                      videoTag.onerror = () => {
-                        clearTimeout(timeout);
-                        resolve(0);
-                      };
-
-                      videoTag.load();
-                    });
-
-                    const saveRes = await fetch('/api/save-video', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        title: fileTitle,
-                        fileName,
-                        duration: uploadedDuration || 0,
-                      }),
-                    });
-                    if (!saveRes.ok) {
-                      // H3: orphan cleanup
-                      fetch('/api/delete-upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileName }) }).catch(console.error);
-                      throw new Error(await saveRes.text());
-                    }
-                    const videoData = await saveRes.json();
-
-                    setCurrentVideoId(videoData.id);
-                    setShareLink(`${window.location.origin}/v/${videoData.id}`);
-                  } catch (err: any) {
-                    console.error(err);
-                    alert('Upload failed: ' + err.message);
-                  } finally {
-                    setUploading(false);
-                  }
-                }}
+            <label className="flex items-center justify-between gap-3 text-xs text-[#F5F2F7] cursor-pointer">
+              <span>
+                <span className="font-semibold block">Studio Soft Light</span>
+                <span className="text-[11px] text-[#9E95A6]">Subtle brightness &amp; contrast polish</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={camSoftLight}
+                onChange={(e) => setCamSoftLight(e.target.checked)}
+                className="w-4 h-4 accent-[#A52A3A]"
               />
-              <svg className="w-6 h-6 text-slate-400 group-hover:text-[#732C3F] transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-              </svg>
-              <span className="text-sm font-bold text-slate-500 group-hover:text-[#732C3F] transition-colors">Upload Pre-recorded Video</span>
+            </label>
+
+            <label className="flex items-center justify-between gap-3 text-xs text-[#F5F2F7] cursor-pointer pt-1">
+              <span>
+                <span className="font-semibold block">Multi-Track Webcam</span>
+                <span className="text-[11px] text-[#9E95A6]">Move &amp; zoom-react bubble after recording</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={multiTrack}
+                onChange={(e) => setMultiTrack(e.target.checked)}
+                disabled={isRecording}
+                className="w-4 h-4 accent-[#A52A3A]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 text-xs text-[#F5F2F7] cursor-pointer">
+              <span>
+                <span className="font-semibold block">Ultra-Zoom High Bitrate (16 Mbps)</span>
+                <span className="text-[11px] text-[#9E95A6]">Keeps 4x–6x zooms razor sharp</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={highBitrate}
+                onChange={(e) => setHighBitrate(e.target.checked)}
+                disabled={isRecording}
+                className="w-4 h-4 accent-[#A52A3A]"
+              />
             </label>
           </div>
-        ) : (
-          <button onClick={stopRecording} className="w-full bg-rose-500 hover:bg-rose-600 transition-all text-white text-xl py-6 rounded-3xl font-bold shadow-xl shadow-rose-500/20 flex items-center justify-center gap-3">
-            <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 24 24"><path d="M6 6h12v12H6z" /></svg>
-            Stop & Upload
-          </button>
-        )}
 
-        {uploading && (
-          <div className="mt-8 p-6 bg-slate-50 border border-slate-100 rounded-2xl text-center">
-             <div className="w-8 h-8 border-4 border-[#732C3F]/30 border-t-[#732C3F] rounded-full animate-spin mx-auto mb-3"></div>
-             <p className="text-[#732C3F] font-bold tracking-wide text-sm mb-4">Uploading secure link...</p>
-             
-             {localBlobUrl && (
-               <a 
-                 href={localBlobUrl} 
-                 download={`${title.replace(/\s+/g, '-')}.webm`}
-                 className="inline-flex items-center gap-2 px-4 py-2 bg-[#732C3F] text-white rounded-lg text-sm font-bold hover:bg-[#1A0B12] transition-all"
-               >
-                 <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
-                 Download Local Backup (Safe)
-               </a>
-             )}
-          </div>
-        )}
-
-        {shareLink && (
-          <div className="mt-10 p-8 bg-green-50 border border-green-100 rounded-3xl text-center">
-            <div className="w-12 h-12 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-4">
-              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+          {/* Teleprompter Card */}
+          <div className="bg-[#141016] border border-white/[0.08] rounded-3xl p-5 flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-mono uppercase tracking-wider text-[#9E95A6] flex items-center gap-2">
+                <FileText className="w-3.5 h-3.5 text-[#A52A3A]" />
+                Teleprompter Script
+              </h2>
+              <label className="flex items-center gap-1.5 text-[11px] text-[#9E95A6] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={integratePrompter}
+                  onChange={(e) => setIntegratePrompter(e.target.checked)}
+                  className="accent-[#A52A3A]"
+                />
+                Auto-open
+              </label>
             </div>
-            <p className="text-slate-800 mb-2 font-bold text-lg">Your video is ready!</p>
-            <a href={shareLink} target="_blank" className="text-[#732C3F] hover:text-[#1A0B12] transition-colors underline font-medium block mb-6">{shareLink}</a>
-            <div className="flex flex-wrap items-center justify-center gap-3 mb-6">
-              <button onClick={() => navigator.clipboard.writeText(shareLink)} className="bg-[#732C3F] hover:bg-[#1A0B12] border border-[#732C3F] text-white transition-colors px-8 py-3 rounded-full font-semibold shadow-xl text-sm">Copy Link</button>
-              <Link href={`/edit/${currentVideoId}`} className="bg-indigo-600 hover:bg-indigo-700 border border-indigo-600 text-white transition-colors px-8 py-3 rounded-full font-semibold shadow-xl text-sm flex items-center gap-2">
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-                Enter Studio
-              </Link>
-              <a 
-                href={shareLink.replace('/v/', '/api/download?url=')} 
-                download={`shinobi_video_${currentVideoId}.webm`} 
-                className="bg-indigo-600 hover:bg-indigo-700 border border-indigo-600 text-white transition-colors px-6 py-3 rounded-full font-semibold shadow-xl text-sm flex items-center gap-2"
-              >
-                <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg> 
-                Download
-              </a>
-              
-              {localBlobUrl && (
-                <a 
-                  href={localBlobUrl} 
-                  download={`${title.replace(/\s+/g, '-')}-backup.webm`}
-                  className="bg-slate-800 hover:bg-black text-white transition-colors px-6 py-3 rounded-full font-semibold shadow-xl text-sm flex items-center gap-2"
+            <textarea
+              value={script}
+              onChange={(e) => setScript(e.target.value)}
+              rows={4}
+              placeholder="Paste your talking points or audit script here…"
+              className="w-full p-3 rounded-2xl bg-[#0B090C] border border-white/10 text-xs text-white placeholder-[#9E95A6]/50 focus:outline-none focus:border-[#A52A3A] resize-none"
+            />
+            {script.trim() && (
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <span className="flex items-center gap-1.5 text-[11px] text-[#9E95A6]">
+                  <Sparkles className="w-3.5 h-3.5 text-[#A52A3A]" />
+                  Auto-generates VTT captions
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openFloatingTeleprompter(script, prompterSpeed)}
+                  className="px-3 py-1.5 rounded-xl bg-[#A52A3A] hover:bg-[#C03547] text-white text-[11px] font-semibold cursor-pointer"
                 >
-                  <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
-                  Local Backup
-                </a>
-              )}
-
-              <button onClick={deleteCurrentVideo} className="bg-white border hover:bg-rose-50 text-rose-600 border-rose-200 transition-colors px-6 py-3 rounded-full font-semibold shadow-sm text-sm">Delete Video</button>
-              <a href="/dashboard" className="bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 transition-colors px-6 py-3 rounded-full font-semibold shadow-sm text-sm">Dashboard</a>
-            </div>
-
-            <div className="border-t border-green-200 pt-6 mt-4">
-              <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wide mb-4">Make it yours</h3>
-              <div className="flex items-center justify-center gap-4">
-                 <label className={`cursor-pointer ${thumbnailUploading ? 'bg-slate-100 text-slate-400' : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'} border transition-colors px-6 py-2.5 rounded-xl font-semibold shadow-sm text-sm flex items-center gap-2`}>
-                   {thumbnailUploading ? (
-                     <><div className="w-4 h-4 border-2 border-slate-300 border-t-slate-500 rounded-full animate-spin"></div> Uploading...</>
-                   ) : (
-                     <><svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg> Set Custom Thumbnail</>
-                   )}
-                   <input type="file" accept="image/*" onChange={uploadThumbnail} disabled={thumbnailUploading} className="hidden" />
-                 </label>
+                  Float Over Apps (PiP)
+                </button>
               </div>
-            </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
-    </div>
+    </StudioShell>
   );
 }

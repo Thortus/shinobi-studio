@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "ShinobiRise Studio Auto-Zoom & Click Tracker",
+  "version": "2.0.0",
+  "description": "Automatic Recordly-style click Zoom (normal click) and Ultra Zoom (hold 2-3s) across any Chrome tab and PDFs, synced automatically with ShinobiRise Studio.",
+  "permissions": ["tabs", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["http://localhost:3000/*", "https://studio.shinobirise.com/*", "https://shinobi-studio.vercel.app/*"],
+      "js": ["studio-bridge.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

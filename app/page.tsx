@@ -1,147 +1,88 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import { ArrowRight, Sparkles } from 'lucide-react';
 
 export const metadata: Metadata = {
   title: 'ShinobiRise Studio',
-  description: 'AI-powered video tools for real estate agents and content creators.',
+  description: 'AI-powered video studio for real estate agents and content creators.',
 };
 
 export default function Home() {
   return (
-    <>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-        body { background: #1A0B12; }
-        .landing {
-          min-height: 100vh;
-          background: #1A0B12;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-          padding: 2rem;
-        }
-        .logo-link { margin-bottom: 3rem; display: block; }
-        .logo-img { height: 48px; width: auto; }
-        .headline { text-align: center; max-width: 580px; margin-bottom: 3.5rem; }
-        .headline h1 {
-          font-size: clamp(2rem, 5vw, 3rem);
-          font-weight: 700;
-          color: #ffffff;
-          letter-spacing: -0.02em;
-          line-height: 1.15;
-          margin-bottom: 1rem;
-        }
-        .headline h1 span { color: #A52A3A; }
-        .headline p {
-          font-size: 1.05rem;
-          color: rgba(255,255,255,0.55);
-          line-height: 1.7;
-        }
-        .ctas {
-          display: flex;
-          flex-direction: column;
-          gap: 1rem;
-          width: 100%;
-          max-width: 420px;
-        }
-        .cta-primary {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          background: #A52A3A;
-          color: #fff;
-          padding: 1.1rem 1.5rem;
-          border-radius: 10px;
-          font-weight: 600;
-          font-size: 1rem;
-          text-decoration: none;
-          letter-spacing: 0.01em;
-          transition: opacity 0.15s;
-        }
-        .cta-primary:hover { opacity: 0.88; }
-        .cta-secondary {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          background: rgba(255,255,255,0.05);
-          border: 1px solid rgba(255,255,255,0.12);
-          color: #fff;
-          padding: 1.1rem 1.5rem;
-          border-radius: 10px;
-          font-weight: 500;
-          font-size: 1rem;
-          text-decoration: none;
-          transition: border-color 0.15s, background 0.15s;
-        }
-        .cta-secondary:hover {
-          border-color: rgba(165,42,58,0.6);
-          background: rgba(165,42,58,0.08);
-        }
-        .cta-label { display: block; font-weight: 600; margin-bottom: 0.15rem; }
-        .cta-sub { display: block; font-size: 0.82rem; color: rgba(255,255,255,0.45); font-weight: 400; }
-        .arrow { flex-shrink: 0; margin-left: 0.75rem; }
-        .arrow-dim { opacity: 0.45; }
-        .footer-copy {
-          margin-top: 3rem;
-          font-size: 0.78rem;
-          color: rgba(255,255,255,0.25);
-          letter-spacing: 0.03em;
-        }
-      `}</style>
+    <main className="min-h-screen bg-[#0B090C] text-[#F5F2F7] relative overflow-hidden flex flex-col items-center justify-center px-6 py-16">
+      {/* Ambient crimson glow */}
+      <div className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 w-[680px] h-[420px] rounded-full bg-[#A52A3A]/15 blur-[130px]" />
 
-      <main className="landing">
-        <a href="https://shinobirise.com" className="logo-link">
-          <img
-            src="https://shinobirise.com/wp-content/uploads/2026/05/logo_navbar_300w.png"
-            alt="ShinobiRise"
-            className="logo-img"
-          />
+      <div className="relative z-10 w-full max-w-xl flex flex-col items-center text-center">
+        <a href="https://shinobirise.com" className="mb-10 inline-flex items-center gap-3 group">
+          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#A52A3A] to-[#591522] flex items-center justify-center shadow-xl shadow-[#A52A3A]/25 border border-white/15">
+            <Sparkles className="w-5 h-5 text-white" />
+          </div>
+          <div className="text-left leading-tight">
+            <span className="text-lg font-bold tracking-tight text-white block">ShinobiRise</span>
+            <span className="text-[11px] uppercase tracking-[0.22em] text-[#9E95A6] font-mono">Studio</span>
+          </div>
         </a>
 
-        <div className="headline">
-          <h1>
-            Elevate your brand with&nbsp;
-            <span>AI-powered video</span>
-          </h1>
-          <p>
-            ShinobiRise Studio helps real estate agents and content creators produce
-            luxury-grade video — without the production team.
-          </p>
+        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#141016] border border-white/10 text-xs text-[#9E95A6] mb-6">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#A52A3A]" />
+          Next-Gen Video Production &amp; Audit Studio
         </div>
 
-        <div className="ctas">
-          <a href="https://calendly.com/drcabrerap/30min" className="cta-primary">
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-tight text-white leading-[1.12] mb-5">
+          Elevate your brand with{' '}
+          <span className="text-[#A52A3A]">AI-powered video</span>
+        </h1>
+
+        <p className="text-base sm:text-lg text-[#9E95A6] leading-relaxed max-w-md mb-10">
+          ShinobiRise Studio helps real estate agents and content creators produce
+          luxury-grade video — without the production team.
+        </p>
+
+        <div className="w-full max-w-md flex flex-col gap-3.5">
+          <a
+            href="https://calendly.com/drcabrerap/30min"
+            className="flex items-center justify-between bg-[#A52A3A] hover:bg-[#C03547] text-white px-6 py-4 rounded-2xl font-semibold text-sm sm:text-base transition-all shadow-lg shadow-[#A52A3A]/25"
+          >
             <span>Book a Free Strategy Call</span>
-            <svg className="arrow" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <ArrowRight className="w-4 h-4 shrink-0" />
           </a>
 
-          <a href="https://shinobirise.com/realty" className="cta-secondary">
-            <span>
-              <span className="cta-label">For Real Estate Agents</span>
-              <span className="cta-sub">Listing videos, market updates &amp; more</span>
-            </span>
-            <svg className="arrow arrow-dim" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+          <a
+            href="https://shinobirise.com/realty"
+            className="flex items-center justify-between bg-[#141016] hover:bg-[#1D1720] border border-white/10 hover:border-[#A52A3A]/50 text-white px-6 py-4 rounded-2xl transition-all text-left"
+          >
+            <div>
+              <span className="block font-semibold text-sm">For Real Estate Agents</span>
+              <span className="block text-xs text-[#9E95A6] mt-0.5">
+                Listing videos, market updates &amp; more
+              </span>
+            </div>
+            <ArrowRight className="w-4 h-4 text-[#9E95A6] shrink-0" />
           </a>
 
-          <a href="https://shinobirise.com/creators" className="cta-secondary">
-            <span>
-              <span className="cta-label">For Creators</span>
-              <span className="cta-sub">Short-form video, brand content &amp; reels</span>
-            </span>
-            <svg className="arrow arrow-dim" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+          <a
+            href="https://shinobirise.com/creators"
+            className="flex items-center justify-between bg-[#141016] hover:bg-[#1D1720] border border-white/10 hover:border-[#A52A3A]/50 text-white px-6 py-4 rounded-2xl transition-all text-left"
+          >
+            <div>
+              <span className="block font-semibold text-sm">For Creators</span>
+              <span className="block text-xs text-[#9E95A6] mt-0.5">
+                Short-form video, brand content &amp; reels
+              </span>
+            </div>
+            <ArrowRight className="w-4 h-4 text-[#9E95A6] shrink-0" />
           </a>
         </div>
 
-        <p className="footer-copy">© 2026 ShinobiRise. All rights reserved.</p>
-      </main>
-    </>
+        <div className="mt-12 flex items-center gap-4 text-xs text-[#9E95A6]/60">
+          <span>© 2026 ShinobiRise. All rights reserved.</span>
+          <span>·</span>
+          <Link href="/login" className="hover:text-white transition-colors">
+            Studio Login
+          </Link>
+        </div>
+      </div>
+    </main>
   );
 }

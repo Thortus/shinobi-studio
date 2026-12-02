@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createHmac, timingSafeEqual } from 'crypto';
 
-export const runtime = 'nodejs';
-
 function sessionToken(password: string): string {
   return createHmac('sha256', password).update('studio-session-v1').digest('hex');
 }
@@ -18,18 +16,20 @@ function isValidSession(cookie: string | undefined, password: string): boolean {
   }
 }
 
-export function middleware(req: NextRequest) {
+export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 
   if (
     pathname === '/' ||
     pathname.startsWith('/v/') ||
+    pathname.startsWith('/uploads/') ||
+    (pathname.startsWith('/api/videos/') && req.method === 'GET') ||
     pathname.startsWith('/login') ||
     pathname.startsWith('/api/auth') ||
     pathname.startsWith('/_next') ||
     pathname.startsWith('/favicon') ||
-    pathname.match(/\.(png|jpg|jpeg|svg|ico|webp|gif|avif|css|js|woff|woff2|ttf)$/)
+    pathname.match(/\.(png|jpg|jpeg|svg|ico|webp|gif|avif|css|js|woff|woff2|ttf|webm|mp4|mp3|wav|vtt)$/)
   ) {
     return NextResponse.next();
   }
