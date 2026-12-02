@@ -146,20 +146,7 @@ export default function Dashboard() {
   };
 
   const handleDelete = async (video: VideoRow) => {
-    if (!confirm('Delete this recording permanently? This also frees Supabase storage.')) return;
-
-    const toRemove: string[] = [];
-    const mainName = video.video_url?.split('/').pop();
-    if (mainName) {
-      toRemove.push(mainName);
-      if (mainName.endsWith('.webm')) toRemove.push(mainName.replace('.webm', '.vtt'));
-    }
-    const camName = video.webcam_url?.split('/').pop();
-    if (camName) toRemove.push(camName);
-
-    if (toRemove.length > 0) {
-      await supabase.storage.from('videos').remove(toRemove);
-    }
+    if (!confirm('Delete this recording permanently? This removes the video, webcam, thumbnail, and frees Supabase storage.')) return;
 
     await fetch(`/api/videos/${video.id}`, { method: 'DELETE' });
     setVideos((prev) => prev.filter((v) => v.id !== video.id));
