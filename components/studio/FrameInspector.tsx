@@ -72,6 +72,7 @@ export function FrameInspector({
           />
           <button
             type="button"
+            aria-label="Save current style as preset"
             disabled={!newPresetName.trim()}
             onClick={() => {
               onSavePreset(newPresetName.trim());

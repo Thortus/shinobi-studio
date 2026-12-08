@@ -60,13 +60,29 @@ export function ManualTimeline({
     initialX: number;
     initialStart: number;
     initialEnd: number;
+    moved: boolean;
   } | null>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
+
+  const canSplit = clips.some(
+    (c) => currentFrame > c.startFrame + 10 && currentFrame < c.endFrame - 10
+  );
+
+  const seekFromClientX = (clientX: number) => {
+    if (!timelineRef.current) return;
+    const rect = timelineRef.current.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const frame = Math.round((x / Math.max(1, rect.width)) * safeDuration);
+    onSeek(Math.max(0, Math.min(frame, safeDuration - 1)));
+  };
 
   const handleMouseMove = (e: MouseEvent) => {
     if (!dragInfo || !timelineRef.current) return;
     const rect = timelineRef.current.getBoundingClientRect();
     const deltaX = e.clientX - dragInfo.initialX;
+    if (Math.abs(deltaX) > 3 && !dragInfo.moved) {
+      setDragInfo((prev) => (prev ? { ...prev, moved: true } : null));
+    }
     const deltaFrames = Math.round((deltaX / rect.width) * safeDuration);
 
     if (dragInfo.track === 'clip') {
@@ -114,7 +130,13 @@ export function ManualTimeline({
 
   useEffect(() => {
     if (!dragInfo) return;
-    const onUp = () => setDragInfo(null);
+    const onUp = (e: MouseEvent) => {
+      // If user clicked a clip/zoom without dragging, scrub playhead to clicked position!
+      if (!dragInfo.moved) {
+        seekFromClientX(e.clientX);
+      }
+      setDragInfo(null);
+    };
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', onUp);
     return () => {
@@ -125,11 +147,8 @@ export function ManualTimeline({
   }, [dragInfo, clips, zooms, safeDuration]);
 
   const handleTimelineClick = (e: React.MouseEvent) => {
-    if (dragInfo || !timelineRef.current) return;
-    const rect = timelineRef.current.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const frame = Math.round((x / rect.width) * safeDuration);
-    onSeek(Math.max(0, Math.min(frame, safeDuration)));
+    if (dragInfo) return;
+    seekFromClientX(e.clientX);
   };
 
   const pct = (f: number) => `${Math.max(0, Math.min(100, (f / safeDuration) * 100))}%`;
@@ -186,8 +205,15 @@ export function ManualTimeline({
             </>
           )}
           <button
+            type="button"
             onClick={() => onSplit(currentFrame)}
-            className="bg-[#A52A3A] hover:bg-[#C03547] text-white px-3.5 py-1.5 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
+            disabled={!canSplit}
+            title={
+              canSplit
+                ? 'Split clip at playhead (S)'
+                : 'Move the playhead inside a clip (past frame 0) to split'
+            }
+            className="bg-[#A52A3A] hover:bg-[#C03547] disabled:opacity-40 disabled:cursor-not-allowed text-white px-3.5 py-1.5 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
           >
             <Scissors className="w-3.5 h-3.5" />
             Split Clip
@@ -199,6 +225,7 @@ export function ManualTimeline({
       <div
         ref={timelineRef}
         onMouseDown={handleTimelineClick}
+        onClick={handleTimelineClick}
         className="relative bg-[#0B090C] rounded-2xl border border-white/[0.08] overflow-hidden cursor-crosshair flex flex-col divide-y divide-white/[0.05]"
       >
         {/* Lane 1: Video Clips */}
@@ -220,6 +247,7 @@ export function ManualTimeline({
                   initialX: e.clientX,
                   initialStart: clip.startFrame,
                   initialEnd: clip.endFrame,
+                  moved: false,
                 });
               }}
             >
@@ -234,6 +262,7 @@ export function ManualTimeline({
                     initialX: e.clientX,
                     initialStart: clip.startFrame,
                     initialEnd: clip.endFrame,
+                    moved: false,
                   });
                 }}
               />
@@ -248,11 +277,14 @@ export function ManualTimeline({
                     initialX: e.clientX,
                     initialStart: clip.startFrame,
                     initialEnd: clip.endFrame,
+                    moved: false,
                   });
                 }}
               />
               {clips.length > 1 && (
                 <button
+                  type="button"
+                  aria-label={`Remove clip ${idx + 1}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     onRemove(idx);
@@ -294,6 +326,7 @@ export function ManualTimeline({
                     initialX: e.clientX,
                     initialStart: z.startFrame,
                     initialEnd: z.endFrame,
+                    moved: false,
                   });
                 }}
               >
@@ -312,6 +345,7 @@ export function ManualTimeline({
                       initialX: e.clientX,
                       initialStart: z.startFrame,
                       initialEnd: z.endFrame,
+                      moved: false,
                     });
                   }}
                 />
@@ -327,11 +361,14 @@ export function ManualTimeline({
                       initialX: e.clientX,
                       initialStart: z.startFrame,
                       initialEnd: z.endFrame,
+                      moved: false,
                     });
                   }}
                 />
                 {onRemoveZoom && (
                   <button
+                    type="button"
+                    aria-label={`Remove zoom ${idx + 1}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onRemoveZoom(z.id);

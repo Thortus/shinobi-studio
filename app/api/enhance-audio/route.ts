@@ -14,7 +14,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         mode: 'local-broadcast',
         message:
-          'Built-in Broadcast Mastering (-14 LUFS + HPF + EQ + Compressor + Limiter) is active. Add ELEVENLABS_API_KEY to .env.local to unlock cloud AI Voice Isolation.',
+          'Studio Broadcast Mastering (-14 LUFS + HPF + EQ + Compressor + Limiter) is active for this video.',
       });
     }
 

@@ -54,3 +54,17 @@
   - Reject local disk fallback (`/api/local-upload` and `/api/save-video`) with `503` whenever `process.env.VERCEL` is set, prompting the user to download their local `.webm` safety backup instead of silently writing to Vercel's ephemeral filesystem.
 - **Reasoning:** Prevents data exposure via the public anon key and eliminates silent recording loss if Supabase has an outage in production.
 
+---
+
+## Session 2026-12-08 — Production Smoke-Test Fixes (UX, Mobile, Accessibility & Modals)
+
+### 11. User-Facing Copy, Non-Trapping Export Modal, Mobile-First Preview & Reliable Scrubbing
+- **Decision:**
+  - Replace `.env.local` developer setup messages in `/api/transcribe` and `/api/enhance-audio` with clean user-facing copy + floating editor toasts (while keeping Whisper & ElevenLabs API integrations intact).
+  - Add `Escape` dismiss, backdrop dismiss, labeled `Close / Done` button, `aria-label` on close icon, and `beforeunload` warning while exporting in `ExportModal.tsx`, and prevent stacking with the Shortcuts modal.
+  - Fix mobile horizontal overflow (`overflow-x-hidden`, compact `Export` label), put Video Preview + Timeline **above** Inspector controls on mobile (`flex-col-reverse lg:flex-row`), and add a responsive hamburger nav menu in `StudioShell.tsx`.
+  - Add loading skeletons on Dashboard stats (no `0 VIDEOS` flash), create folders in place with a toast + `"Open folder"` action instead of auto-switching to an empty view, and show a toast on Share copy.
+  - Fix timeline click-to-scrub inside clips (`!dragInfo.moved` seeks on `mouseup` + `onClick`), disable `Split Clip` at frame 0 / outside splittable clips, and add `aria-label` across all icon-only controls.
+- **Reasoning:** Resolves every P0–P3 issue caught in the live desktop + 390px mobile smoke test on `https://studio.shinobirise.com`. Note on Remotion licensing: single-user/solo founder usage is covered under Remotion's free license (≤ 3 people).
+
+

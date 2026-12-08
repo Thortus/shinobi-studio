@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
           source: 'none',
           words: [],
           message:
-            'Add OPENAI_API_KEY to .env.local for automatic Whisper transcription, or paste your script text to sync captions locally.',
+            'Paste your script text in the box above to sync word-by-word captions instantly.',
         },
         { status: 200 }
       );

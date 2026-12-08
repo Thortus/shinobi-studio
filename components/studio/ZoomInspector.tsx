@@ -69,6 +69,7 @@ export function ZoomInspector({
             </span>
             <button
               type="button"
+              aria-label="Delete active zoom"
               onClick={() => onRemoveZoom(selected.id)}
               className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
             >
@@ -208,6 +209,7 @@ export function ZoomInspector({
                 </span>
                 <button
                   type="button"
+                  aria-label="Delete click effect"
                   onClick={() => onRemoveClickEffect(c.id)}
                   className="text-rose-400 hover:text-rose-300 cursor-pointer"
                 >

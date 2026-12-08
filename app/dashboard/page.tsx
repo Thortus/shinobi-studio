@@ -61,6 +61,12 @@ export default function Dashboard() {
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [tagDraftByVideo, setTagDraftByVideo] = useState<Record<string, string>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; actionLabel?: string; onAction?: () => void } | null>(null);
+
+  const showToast = (message: string, actionLabel?: string, onAction?: () => void) => {
+    setToast({ message, actionLabel, onAction });
+    window.setTimeout(() => setToast(null), 3200);
+  };
 
   useEffect(() => {
     setFolders(loadCustomFolders());
@@ -113,6 +119,7 @@ export default function Dashboard() {
     const url = `${window.location.origin}/v/${id}`;
     navigator.clipboard.writeText(url);
     setCopiedId(id);
+    showToast('Share link copied to clipboard!');
     setTimeout(() => setCopiedId(null), 1800);
   };
 
@@ -137,12 +144,13 @@ export default function Dashboard() {
   };
 
   const handleCreateFolder = () => {
-    if (!newFolderName.trim()) return;
-    const next = addCustomFolder(newFolderName.trim());
+    const created = newFolderName.trim();
+    if (!created) return;
+    const next = addCustomFolder(created);
     setFolders(next);
-    setActiveFolder(newFolderName.trim());
     setNewFolderName('');
     setShowNewFolder(false);
+    showToast(`Folder "${created}" created`, 'Open folder', () => setActiveFolder(created));
   };
 
   const handleDelete = async (video: VideoRow) => {
@@ -180,14 +188,18 @@ export default function Dashboard() {
             <div className="bg-[#141016] border border-white/[0.08] rounded-2xl px-4 py-2.5 flex items-center gap-3">
               <Film className="w-4 h-4 text-[#A52A3A]" />
               <div>
-                <div className="text-sm font-bold text-white leading-none">{videos.length}</div>
+                <div className="text-sm font-bold text-white leading-none">
+                  {loading ? <span className="inline-block w-6 h-3.5 rounded bg-white/10 animate-pulse" /> : videos.length}
+                </div>
                 <div className="text-[10px] uppercase tracking-wider text-[#9E95A6] mt-0.5">Videos</div>
               </div>
             </div>
             <div className="bg-[#141016] border border-white/[0.08] rounded-2xl px-4 py-2.5 flex items-center gap-3">
               <Eye className="w-4 h-4 text-sky-400" />
               <div>
-                <div className="text-sm font-bold text-white leading-none">{totalViews}</div>
+                <div className="text-sm font-bold text-white leading-none">
+                  {loading ? <span className="inline-block w-8 h-3.5 rounded bg-white/10 animate-pulse" /> : totalViews}
+                </div>
                 <div className="text-[10px] uppercase tracking-wider text-[#9E95A6] mt-0.5">Total Views</div>
               </div>
             </div>
@@ -254,7 +266,9 @@ export default function Dashboard() {
                     Add
                   </button>
                   <button
+                    type="button"
                     onClick={() => setShowNewFolder(false)}
+                    aria-label="Cancel new folder"
                     className="p-1.5 text-[#9E95A6] hover:text-white cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -447,7 +461,9 @@ export default function Dashboard() {
                         >
                           #{tag}
                           <button
+                            type="button"
                             onClick={() => handleRemoveTag(v, tag)}
+                            aria-label={`Remove tag ${tag}`}
                             className="hover:text-rose-300 cursor-pointer"
                           >
                             <X className="w-2.5 h-2.5" />
@@ -512,7 +528,9 @@ export default function Dashboard() {
                   </Link>
 
                   <button
+                    type="button"
                     onClick={() => handleDelete(v)}
+                    aria-label={`Delete ${v.title}`}
                     className="p-2 rounded-xl text-[#9E95A6] hover:text-rose-400 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/20 transition cursor-pointer"
                     title="Delete recording"
                   >
@@ -524,6 +542,27 @@ export default function Dashboard() {
           </div>
         )}
       </div>
+
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-5 right-5 z-50 bg-[#141016] border border-[#A52A3A]/50 text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 text-xs font-medium"
+        >
+          <span>{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              onClick={() => {
+                toast.onAction?.();
+                setToast(null);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#A52A3A] text-white font-semibold cursor-pointer"
+            >
+              {toast.actionLabel}
+            </button>
+          )}
+        </div>
+      )}
     </StudioShell>
   );
 }

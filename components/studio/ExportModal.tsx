@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { EditProps } from '@/lib/types/edit';
 import {
   exportCompositionClient,
@@ -28,6 +28,30 @@ export function ExportModal({ open, title, props, onClose }: ExportModalProps) {
   const [doneExt, setDoneExt] = useState<string>('mp4');
   const [error, setError] = useState('');
 
+  // Dismiss on Escape when not actively exporting
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !exporting) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, exporting, onClose]);
+
+  // Warn before leaving tab while a browser export is in progress
+  useEffect(() => {
+    if (!exporting) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [exporting]);
+
   if (!open) return null;
 
   const handleExport = async () => {
@@ -52,7 +76,6 @@ export function ExportModal({ open, title, props, onClose }: ExportModalProps) {
       setDoneUrl(url);
       setDoneExt(result.ext);
 
-      // Auto-trigger download
       const a = document.createElement('a');
       a.href = url;
       const slug = (title || 'shinobi-studio').replace(/[^a-zA-Z0-9-_]+/g, '-').toLowerCase();
@@ -66,24 +89,40 @@ export function ExportModal({ open, title, props, onClose }: ExportModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-[#141016] border border-white/15 rounded-3xl p-6 shadow-2xl">
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#A52A3A]/20 border border-[#A52A3A]/40 flex items-center justify-center">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="export-modal-title"
+      onClick={() => {
+        if (!exporting) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg bg-[#141016] border border-white/15 rounded-3xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between gap-3 mb-6">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#A52A3A]/20 border border-[#A52A3A]/40 flex items-center justify-center shrink-0">
               <Film className="w-4 h-4 text-[#A52A3A]" />
             </div>
-            <div>
-              <h2 className="text-base font-bold text-white">Export Master Video</h2>
+            <div className="min-w-0">
+              <h2 id="export-modal-title" className="text-base font-bold text-white truncate">
+                Export Master Video
+              </h2>
               <p className="text-[11px] text-[#9E95A6]">
                 Includes Recordly frame, Ultra Zooms, Click Effects &amp; Broadcast Audio
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={exporting}
-            className="p-2 rounded-xl text-[#9E95A6] hover:text-white hover:bg-white/10 cursor-pointer"
+            aria-label="Close export modal"
+            title="Close (Esc)"
+            className="p-2 rounded-xl bg-[#0B090C] border border-white/10 text-[#9E95A6] hover:text-white hover:border-[#A52A3A]/50 disabled:opacity-40 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -162,7 +201,7 @@ export function ExportModal({ open, title, props, onClose }: ExportModalProps) {
         )}
 
         {/* FPS & GIF options */}
-        <div className="flex items-center justify-between gap-4 mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
           <div className="flex items-center gap-2">
             <span className="text-xs text-[#9E95A6]">Frame Rate:</span>
             {(format === 'gif' ? [10, 12, 15] : [30, 60]).map((rate) => (
@@ -208,6 +247,9 @@ export function ExportModal({ open, title, props, onClose }: ExportModalProps) {
                 style={{ width: `${progress}%` }}
               />
             </div>
+            <p className="text-[11px] text-[#9E95A6] mt-2">
+              Keep this tab open until export completes.
+            </p>
           </div>
         )}
 
@@ -233,24 +275,35 @@ export function ExportModal({ open, title, props, onClose }: ExportModalProps) {
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={handleExport}
-          disabled={exporting}
-          className="w-full py-3.5 rounded-2xl bg-[#A52A3A] hover:bg-[#C03547] disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#A52A3A]/25 transition cursor-pointer"
-        >
-          {exporting ? (
-            <>
-              <Sparkles className="w-4 h-4 animate-spin" />
-              Exporting…
-            </>
-          ) : (
-            <>
-              <Download className="w-4 h-4" />
-              Export {format === 'gif' ? 'GIF Loop' : `${resolution.toUpperCase()} MP4`}
-            </>
-          )}
-        </button>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={exporting}
+            className="px-5 py-3.5 rounded-2xl bg-[#0B090C] hover:bg-[#1D1720] disabled:opacity-40 border border-white/15 text-white font-semibold text-sm transition cursor-pointer"
+          >
+            {doneUrl ? 'Done' : 'Close'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={exporting}
+            className="flex-1 py-3.5 rounded-2xl bg-[#A52A3A] hover:bg-[#C03547] disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#A52A3A]/25 transition cursor-pointer"
+          >
+            {exporting ? (
+              <>
+                <Sparkles className="w-4 h-4 animate-spin" />
+                Exporting…
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4" />
+                Export {format === 'gif' ? 'GIF Loop' : `${resolution.toUpperCase()} MP4`}
+              </>
+            )}
+          </button>
+        </div>
       </div>
     </div>
   );

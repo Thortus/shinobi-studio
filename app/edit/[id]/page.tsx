@@ -100,7 +100,13 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [scriptForCaptions, setScriptForCaptions] = useState('');
   const [audioStatusMsg, setAudioStatusMsg] = useState('');
+  const [editorToast, setEditorToast] = useState<string | null>(null);
   const [brandPresets, setBrandPresets] = useState<BrandPreset[]>(BUILTIN_BRAND_PRESETS);
+
+  const notifyEditor = (msg: string) => {
+    setEditorToast(msg);
+    window.setTimeout(() => setEditorToast(null), 3200);
+  };
 
   // Core EditProps state
   const [clips, setClips] = useState<ClipSegment[]>([]);
@@ -593,8 +599,10 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
       if (Array.isArray(data.words) && data.words.length > 0) {
         setCaptions(data.words);
         setCaptionStyle((prev) => ({ ...prev, enabled: true }));
+        notifyEditor(`Synced ${data.words.length} caption words!`);
       } else if (data.message) {
         setAudioStatusMsg(data.message);
+        notifyEditor(data.message);
       }
     } finally {
       setIsTranscribing(false);
@@ -603,7 +611,7 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
 
   const handleStudioAiVoice = async () => {
     if (!video) return;
-    setAudioStatusMsg('Running Studio Voice Isolation…');
+    setAudioStatusMsg('Checking Studio Voice Mastering…');
     const res = await fetch('/api/enhance-audio', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -614,8 +622,11 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
       setAudioUrl(data.audioDataUrl);
       setAudioProfile((p) => ({ ...p, preset: 'studio-ai' }));
       setAudioStatusMsg('Studio AI Voice applied!');
+      notifyEditor('Studio AI Voice applied!');
     } else {
-      setAudioStatusMsg(data.message || 'Broadcast Mastering active.');
+      const msg = data.message || 'Broadcast Mastering active.';
+      setAudioStatusMsg(msg);
+      notifyEditor(msg);
     }
   };
 
@@ -641,6 +652,13 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.key === 'Escape' && showShortcuts) {
+        e.preventDefault();
+        setShowShortcuts(false);
+        return;
+      }
+      if (exportOpen) return; // Never trigger editor hotkeys or stack modals while ExportModal is open
 
       const meta = e.metaKey || e.ctrlKey;
       if (meta && e.key.toLowerCase() === 'z') {
@@ -679,7 +697,7 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentFrame, totalDurationInFrames, clips, zooms, overlays, clickEffects, speedRegions, undoStack, redoStack]);
+  }, [currentFrame, totalDurationInFrames, clips, zooms, overlays, clickEffects, speedRegions, undoStack, redoStack, exportOpen, showShortcuts]);
 
   if (loading) {
     return (
@@ -717,12 +735,13 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
     <StudioShell
       fullWidth
       rightSlot={
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <div className="hidden md:flex items-center gap-1 bg-[#141016] p-1 rounded-xl border border-white/10">
             <button
               type="button"
               onClick={handleUndo}
               disabled={undoStack.length === 0}
+              aria-label="Undo"
               className="p-1.5 rounded-lg text-[#9E95A6] hover:text-white hover:bg-white/10 disabled:opacity-30 cursor-pointer"
               title="Undo (Cmd+Z)"
             >
@@ -732,6 +751,7 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
               type="button"
               onClick={handleRedo}
               disabled={redoStack.length === 0}
+              aria-label="Redo"
               className="p-1.5 rounded-lg text-[#9E95A6] hover:text-white hover:bg-white/10 disabled:opacity-30 cursor-pointer"
               title="Redo (Cmd+Shift+Z)"
             >
@@ -739,7 +759,11 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
             </button>
             <button
               type="button"
-              onClick={() => setShowShortcuts((v) => !v)}
+              onClick={() => {
+                setExportOpen(false);
+                setShowShortcuts((v) => !v);
+              }}
+              aria-label="Keyboard shortcuts"
               className="p-1.5 rounded-lg text-[#9E95A6] hover:text-white hover:bg-white/10 cursor-pointer"
               title="Keyboard Shortcuts (?)"
             >
@@ -747,7 +771,7 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
             </button>
           </div>
 
-          <label className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#141016] hover:bg-[#1D1720] border border-white/10 text-xs text-[#9E95A6] hover:text-white cursor-pointer transition">
+          <label className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#141016] hover:bg-[#1D1720] border border-white/10 text-xs text-[#9E95A6] hover:text-white cursor-pointer transition whitespace-nowrap">
             <Upload className="w-3.5 h-3.5" />
             Import Clicks
             <input type="file" accept="application/json" onChange={handleImportJsonFile} className="hidden" />
@@ -757,16 +781,17 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
             href={`/v/${video.id}`}
             target="_blank"
             rel="noreferrer"
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#141016] hover:bg-[#1D1720] border border-white/10 text-xs text-white transition"
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#141016] hover:bg-[#1D1720] border border-white/10 text-xs text-white transition whitespace-nowrap"
           >
             <ExternalLink className="w-3.5 h-3.5 text-[#9E95A6]" />
-            Share Page
+            Share
           </a>
 
           <button
+            type="button"
             onClick={handleSave}
             disabled={isSaving}
-            className="px-3.5 py-1.5 rounded-xl bg-[#1D1720] hover:bg-white/10 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+            className="px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#1D1720] hover:bg-white/10 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             {savedToast ? (
               <>
@@ -780,18 +805,23 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
           </button>
 
           <button
-            onClick={() => setExportOpen(true)}
-            className="px-4 py-1.5 rounded-xl bg-[#A52A3A] hover:bg-[#C03547] text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-[#A52A3A]/25 cursor-pointer"
+            type="button"
+            onClick={() => {
+              setShowShortcuts(false);
+              setExportOpen(true);
+            }}
+            className="px-3 sm:px-4 py-1.5 rounded-xl bg-[#A52A3A] hover:bg-[#C03547] text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-[#A52A3A]/25 whitespace-nowrap cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
-            Export MP4 / GIF
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Export MP4 / GIF</span>
+            <span className="sm:hidden">Export</span>
           </button>
         </div>
       }
     >
-      <div className="flex-1 flex flex-col lg:flex-row gap-4 p-4 max-w-[1680px] w-full mx-auto">
-        {/* LEFT INSPECTOR SIDEBAR */}
-        <aside className="w-full lg:w-[340px] shrink-0 bg-[#141016] border border-white/[0.08] rounded-3xl flex flex-col overflow-hidden max-h-[82vh]">
+      <div className="flex-1 flex flex-col-reverse lg:flex-row gap-4 p-3 sm:p-4 max-w-[1680px] w-full mx-auto min-w-0">
+        {/* LEFT INSPECTOR SIDEBAR (renders below preview on mobile for instant video visibility) */}
+        <aside className="w-full lg:w-[340px] shrink-0 bg-[#141016] border border-white/[0.08] rounded-3xl flex flex-col overflow-hidden lg:max-h-[82vh]">
           <div className="grid grid-cols-6 border-b border-white/[0.08] bg-[#0B090C]/60 p-1.5 gap-1">
             {TABS.map((t) => {
               const Icon = t.icon;
@@ -1465,6 +1495,14 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
               ))}
             </div>
           </div>
+        </div>
+      )}
+      {editorToast && (
+        <div
+          role="status"
+          className="fixed bottom-5 right-5 z-50 bg-[#141016] border border-[#A52A3A]/50 text-white px-4 py-3 rounded-2xl shadow-2xl text-xs font-medium max-w-sm"
+        >
+          {editorToast}
         </div>
       )}
     </StudioShell>
