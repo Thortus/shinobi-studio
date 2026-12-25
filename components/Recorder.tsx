@@ -70,6 +70,36 @@ function extFromMime(mimeType: string): 'mp4' | 'webm' {
   return mimeType.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
 }
 
+function createHiddenVideoElement(stream: MediaStream): HTMLVideoElement {
+  const el = document.createElement('video');
+  el.srcObject = stream;
+  el.muted = true;
+  el.playsInline = true;
+  el.autoplay = true;
+  el.setAttribute('aria-hidden', 'true');
+  el.style.position = 'fixed';
+  el.style.top = '0';
+  el.style.left = '0';
+  el.style.width = '1px';
+  el.style.height = '1px';
+  el.style.opacity = '0.001';
+  el.style.pointerEvents = 'none';
+  el.style.zIndex = '-1';
+  document.body.appendChild(el);
+  return el;
+}
+
+function disposeHiddenVideoElement(el: HTMLVideoElement | null) {
+  if (!el) return;
+  try {
+    el.pause();
+    el.srcObject = null;
+    el.remove();
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 export default function Recorder() {
   const [title, setTitle] = useState('');
   const [scene, setScene] = useState<ObsScene>('combo');
@@ -244,10 +274,8 @@ export default function Recorder() {
           return;
         }
         cameraStreamRef.current = cam;
-        const camEl = document.createElement('video');
-        camEl.srcObject = cam;
-        camEl.muted = true;
-        camEl.playsInline = true;
+        disposeHiddenVideoElement(cameraVideoRef.current);
+        const camEl = createHiddenVideoElement(cam);
         await camEl.play().catch(() => {});
         cameraVideoRef.current = camEl;
       } catch {
@@ -269,6 +297,10 @@ export default function Recorder() {
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
       cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
+      disposeHiddenVideoElement(screenVideoRef.current);
+      disposeHiddenVideoElement(cameraVideoRef.current);
+      screenVideoRef.current = null;
+      cameraVideoRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -420,11 +452,48 @@ export default function Recorder() {
           }
         }
       }
-      animFrameRef.current = requestAnimationFrame(draw);
     };
 
-    animFrameRef.current = requestAnimationFrame(draw);
+    // Drive compositor at 30fps via a dedicated Web Worker so Chrome NEVER freezes
+    // canvas recording when the user switches to another tab or application.
+    let worker: Worker | null = null;
+    let workerUrl: string | null = null;
+    let fallbackRafId: number | null = null;
+
+    try {
+      const workerCode = `
+        let timer = null;
+        self.onmessage = (e) => {
+          if (e.data === 'start') {
+            if (timer) clearInterval(timer);
+            timer = setInterval(() => self.postMessage(0), 1000 / 30);
+          } else if (e.data === 'stop') {
+            if (timer) { clearInterval(timer); timer = null; }
+          }
+        };
+      `;
+      workerUrl = URL.createObjectURL(new Blob([workerCode], { type: 'application/javascript' }));
+      worker = new Worker(workerUrl);
+      worker.onmessage = () => draw();
+      worker.postMessage('start');
+      draw();
+    } catch {
+      const loop = () => {
+        draw();
+        fallbackRafId = requestAnimationFrame(loop);
+        animFrameRef.current = fallbackRafId;
+      };
+      fallbackRafId = requestAnimationFrame(loop);
+      animFrameRef.current = fallbackRafId;
+    }
+
     return () => {
+      if (worker) {
+        worker.postMessage('stop');
+        worker.terminate();
+      }
+      if (workerUrl) URL.revokeObjectURL(workerUrl);
+      if (fallbackRafId) cancelAnimationFrame(fallbackRafId);
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
   }, []);
@@ -601,15 +670,14 @@ export default function Recorder() {
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
       const display = await selectScreenStream();
       screenStreamRef.current = display;
-      const sVid = document.createElement('video');
-      sVid.srcObject = display;
-      sVid.muted = true;
-      sVid.playsInline = true;
+      disposeHiddenVideoElement(screenVideoRef.current);
+      const sVid = createHiddenVideoElement(display);
       await sVid.play();
       screenVideoRef.current = sVid;
 
       display.getVideoTracks()[0]?.addEventListener('ended', () => {
         screenStreamRef.current = null;
+        disposeHiddenVideoElement(screenVideoRef.current);
         screenVideoRef.current = null;
         if (mainRecorderRef.current?.state === 'recording') {
           stopRecording();
@@ -632,10 +700,8 @@ export default function Recorder() {
       if (scene !== 'camera' && (!screenStreamRef.current || !screenStreamRef.current.active)) {
         const display = await selectScreenStream();
         screenStreamRef.current = display;
-        const sVid = document.createElement('video');
-        sVid.srcObject = display;
-        sVid.muted = true;
-        sVid.playsInline = true;
+        disposeHiddenVideoElement(screenVideoRef.current);
+        const sVid = createHiddenVideoElement(display);
         await sVid.play();
         screenVideoRef.current = sVid;
 
@@ -807,6 +873,7 @@ export default function Recorder() {
         setUploadStage('');
         screenStreamRef.current?.getTracks().forEach((t) => t.stop());
         screenStreamRef.current = null;
+        disposeHiddenVideoElement(screenVideoRef.current);
         screenVideoRef.current = null;
       }
     };
