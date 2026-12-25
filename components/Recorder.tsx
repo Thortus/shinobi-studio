@@ -50,10 +50,13 @@ function createVTT(text: string): Blob {
 
 function pickBestMimeType(): string {
   const candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1.4D401E,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4',
     'video/webm;codecs=vp9,opus',
     'video/webm;codecs=vp8,opus',
     'video/webm',
-    'video/mp4',
   ];
   for (const type of candidates) {
     if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)) {
@@ -61,6 +64,10 @@ function pickBestMimeType(): string {
     }
   }
   return '';
+}
+
+function extFromMime(mimeType: string): 'mp4' | 'webm' {
+  return mimeType.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
 }
 
 export default function Recorder() {
@@ -116,6 +123,7 @@ export default function Recorder() {
   const [shareLink, setShareLink] = useState('');
   const [copied, setCopied] = useState(false);
   const [localBlobUrl, setLocalBlobUrl] = useState<string | null>(null);
+  const [localBlobExt, setLocalBlobExt] = useState<'mp4' | 'webm'>('mp4');
   const [errorMsg, setErrorMsg] = useState('');
   const [extensionReady, setExtensionReady] = useState(false);
   const pendingExtResolverRef = useRef<((events: RecordingMarker[]) => void) | null>(null);
@@ -740,23 +748,28 @@ export default function Recorder() {
         setMarkers(mergedMarkers);
 
         setUploadStage('Finalizing recording…');
-        const mainBlob = new Blob(mainChunksRef.current, { type: mainRec.mimeType || 'video/webm' });
+        const mainMime = mainRec.mimeType || 'video/webm';
+        const mainExt = extFromMime(mainMime);
+        const mainBlob = new Blob(mainChunksRef.current, { type: mainMime });
         if (mainBlob.size === 0) throw new Error('Empty recording buffer');
 
         const blobUrl = URL.createObjectURL(mainBlob);
         setLocalBlobUrl(blobUrl);
+        setLocalBlobExt(mainExt);
 
         const finalTitle = title.trim() || `Studio Recording ${new Date().toLocaleDateString()}`;
         setUploadStage('Saving main video track…');
-        const mainUpload = await uploadBlob(mainBlob, 'webm', finalTitle);
+        const mainUpload = await uploadBlob(mainBlob, mainExt, finalTitle);
 
         let webcamFileName: string | undefined;
         let webcamPublicUrl: string | undefined;
         if (webcamChunksRef.current.length > 0) {
           setUploadStage('Saving decoupled webcam track…');
-          const camBlob = new Blob(webcamChunksRef.current, { type: 'video/webm' });
+          const camMime = webcamRecorderRef.current?.mimeType || mainMime;
+          const camExt = extFromMime(camMime);
+          const camBlob = new Blob(webcamChunksRef.current, { type: camMime });
           if (camBlob.size > 0) {
-            const camUpload = await uploadBlob(camBlob, 'webm', `${finalTitle}-webcam`);
+            const camUpload = await uploadBlob(camBlob, camExt, `${finalTitle}-webcam`);
             webcamFileName = camUpload.fileName;
             webcamPublicUrl = camUpload.publicUrl;
           }
@@ -1203,10 +1216,10 @@ export default function Recorder() {
                 <span className="font-semibold text-white">Instant Local Playback Preview</span>
                 <a
                   href={localBlobUrl}
-                  download={`${title || 'shinobi-recording'}.webm`}
+                  download={`${title || 'shinobi-recording'}.${localBlobExt}`}
                   className="text-sky-400 hover:underline font-medium"
                 >
-                  Download raw .webm backup
+                  Download raw .{localBlobExt} backup
                 </a>
               </div>
               <video

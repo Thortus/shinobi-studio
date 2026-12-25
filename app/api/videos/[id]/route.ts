@@ -32,8 +32,8 @@ function collectFilePaths(record: {
       const filePart = decodeURIComponent(url.split('/storage/v1/object/public/videos/')[1] || '').split('?')[0];
       if (filePart) {
         supabaseFiles.add(filePart);
-        if (filePart.endsWith('.webm')) {
-          supabaseFiles.add(filePart.replace(/\.webm$/i, '.vtt'));
+        if (/\.(webm|mp4)$/i.test(filePart)) {
+          supabaseFiles.add(filePart.replace(/\.(webm|mp4)$/i, '.vtt'));
         }
       }
     }

@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState, use, useRef } from 'react';
-import { supabase } from '@/lib/supabase';
 import { Player, PlayerRef } from '@remotion/player';
 import { MainComposition } from '@/remotion/MainComposition';
 import {
@@ -17,6 +16,8 @@ import {
   Bookmark,
   Share2,
   Check,
+  Download,
+  AlertCircle,
 } from 'lucide-react';
 
 interface SharedVideo {
@@ -34,14 +35,40 @@ interface SharedVideo {
 
 const EMOJIS = ['🔥', '👏', '🤯', '❤️', '🙌'];
 
+function needsRemotionComposition(video: SharedVideo, editProps: EditProps): boolean {
+  const saved = video.edit_props;
+  if (editProps.webcamTrack?.enabled && editProps.webcamTrack?.url) return true;
+  if (!saved) return false;
+  if ((editProps.zooms?.length ?? 0) > 0) return true;
+  if ((editProps.overlays?.length ?? 0) > 0) return true;
+  if ((editProps.clickEffects?.length ?? 0) > 0) return true;
+  if ((editProps.speedRegions?.length ?? 0) > 0) return true;
+  if ((editProps.clips?.length ?? 0) > 0) return true;
+  if (editProps.captionStyle?.enabled && (editProps.captions?.length ?? 0) > 0) return true;
+  if (editProps.audioUrl || editProps.bgMusicUrl) return true;
+  if (
+    editProps.crop &&
+    (editProps.crop.top > 0 ||
+      editProps.crop.right > 0 ||
+      editProps.crop.bottom > 0 ||
+      editProps.crop.left > 0)
+  ) {
+    return true;
+  }
+  if (saved.canvasStyle) return true;
+  return false;
+}
+
 export default function VideoPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const [video, setVideo] = useState<SharedVideo | null>(null);
   const [editProps, setEditProps] = useState<EditProps | null>(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [playbackError, setPlaybackError] = useState(false);
   const [floating, setFloating] = useState<{ id: number; emoji: string }[]>([]);
   const playerRef = useRef<PlayerRef>(null);
+  const nativeVideoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
     const load = async () => {
@@ -52,12 +79,11 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
       }
       const record = (await res.json()) as SharedVideo;
       setVideo(record);
+      setPlaybackError(false);
 
-      // Increment view count best-effort
-      fetch(`/api/videos/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ views: (record.views || 0) + 1 }),
+      // Increment view count via dedicated public view endpoint
+      fetch(`/api/videos/${id}/view`, {
+        method: 'POST',
       }).catch(() => {});
 
       const savedProps: Partial<EditProps> | null = record.edit_props || null;
@@ -114,8 +140,18 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
           ? 'h-[70vh] aspect-[4/5] mx-auto'
           : 'w-full aspect-video';
 
+  const useRemotion = needsRemotionComposition(video, editProps);
   const ctaLabel = video.cta_label || editProps.ctaLabel || 'Book a Free Strategy Call';
   const ctaUrl = video.cta_url || editProps.ctaUrl || 'https://calendly.com/drcabrerap/30min';
+
+  const seekToFrame = (frame: number) => {
+    if (useRemotion) {
+      playerRef.current?.seekTo(frame);
+    } else if (nativeVideoRef.current) {
+      nativeVideoRef.current.currentTime = frame / 30;
+      nativeVideoRef.current.play().catch(() => {});
+    }
+  };
 
   return (
     <div className="min-h-screen bg-[#0B090C] text-[#F5F2F7] flex flex-col">
@@ -157,18 +193,48 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
         {/* Video Stage */}
         <div className="relative bg-[#141016] border border-white/[0.08] rounded-3xl p-3 sm:p-4 shadow-2xl">
           <div className={`relative ${aspectClass} rounded-2xl overflow-hidden bg-black`}>
-            <Player
-              ref={playerRef}
-              // @ts-ignore — Remotion LooseComponentType
-              component={MainComposition}
-              inputProps={editProps}
-              durationInFrames={editProps.videoDurationInFrames}
-              fps={30}
-              compositionWidth={width}
-              compositionHeight={height}
-              style={{ width: '100%', height: '100%' }}
-              controls
-            />
+            {playbackError ? (
+              <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6 text-center bg-[#0B090C]">
+                <AlertCircle className="w-8 h-8 text-[#A52A3A]" />
+                <p className="text-sm font-semibold text-white">
+                  This browser could not play this video format directly.
+                </p>
+                <p className="text-xs text-[#9E95A6] max-w-md">
+                  Try opening the link in Chrome or download the video file below to watch it.
+                </p>
+                <a
+                  href={video.video_url}
+                  download={`${video.title || 'shinobi-video'}`}
+                  className="mt-1 px-4 py-2 rounded-xl bg-[#A52A3A] hover:bg-[#C03547] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Video
+                </a>
+              </div>
+            ) : useRemotion ? (
+              <Player
+                ref={playerRef}
+                // @ts-ignore — Remotion LooseComponentType
+                component={MainComposition}
+                inputProps={editProps}
+                durationInFrames={editProps.videoDurationInFrames}
+                fps={30}
+                compositionWidth={width}
+                compositionHeight={height}
+                style={{ width: '100%', height: '100%' }}
+                controls
+              />
+            ) : (
+              <video
+                ref={nativeVideoRef}
+                src={video.video_url}
+                controls
+                playsInline
+                preload="metadata"
+                onError={() => setPlaybackError(true)}
+                className="w-full h-full object-contain bg-black"
+              />
+            )}
           </div>
 
           {/* Floating Emoji Reactions */}
@@ -224,7 +290,7 @@ export default function VideoPage({ params }: { params: Promise<{ id: string }> 
                   {editProps.chapters.map((ch) => (
                     <button
                       key={ch.id}
-                      onClick={() => playerRef.current?.seekTo(ch.frame)}
+                      onClick={() => seekToFrame(ch.frame)}
                       className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#0B090C] hover:bg-[#1D1720] border border-white/[0.06] text-xs text-white cursor-pointer"
                     >
                       <span className="truncate">{ch.title}</span>

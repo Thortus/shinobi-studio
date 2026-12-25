@@ -25,6 +25,7 @@ export function proxy(req: NextRequest) {
     pathname.startsWith('/v/') ||
     pathname.startsWith('/uploads/') ||
     (pathname.startsWith('/api/videos/') && req.method === 'GET') ||
+    (pathname.startsWith('/api/videos/') && pathname.endsWith('/view') && req.method === 'POST') ||
     pathname.startsWith('/login') ||
     pathname.startsWith('/api/auth') ||
     pathname.startsWith('/_next') ||
